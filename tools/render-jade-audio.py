@@ -22,7 +22,7 @@ TAKES = [
     ("pair-b", 9237, .72, .23, "Two dense ivory game tiles meet edge to edge, one clean tactile clack. Dry, rounded resonant knock, close field recording with silence after the strike."),
     ("ring", 3619, 1.6, .73, "One porcelain singing bowl tapped very softly with a wooden stick. A single clear high pitched bell note, delicate warm ringing decay into silence. Isolated studio sample."),
     ("shuffle", 7132, 1.8, .73, "Foley of a small handful of heavy mahjong tiles shuffled by hand over wool felt. A short rolling cascade of soft ceramic clicks and brushing felt, slowing to a stop. Close and dry."),
-    ("win", 1409, 2.5, 1.65, "Short gentle ascending three note ending played on a soft felt mallet marimba with one porcelain bell overtone. Warm quiet resolving major chord, peaceful, sparse notes, natural decay."),
+    # win.mp3 is mastered separately. Its second phrase is also the auto-advance cue.
 ]
 
 
