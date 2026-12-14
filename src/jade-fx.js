@@ -7,9 +7,11 @@ import { callFor } from './jade-calls.js';
 
 export function jadeFeedback(sound) {
   const arrivals = new Set();
+  let nextContact = 0;
 
   function clear() {
     arrivals.clear();
+    nextContact = 0;
   }
 
   function present(game, before, result, stage, art) {
@@ -36,11 +38,23 @@ export function jadeFeedback(sound) {
         const right = origin(event.secondTile);
         arrivals.delete(event.firstTile.id);
         arrivals.delete(event.secondTile.id);
-        const delay = animate ? index * 250 : 0;
         const combo = event.comboCount;
         const call = !index ? callFor(game.faceName(event.secondTile)) : null;
         const isFinal = isWin && index === pairs.length - 1;
-        const p = left && right ? planPair(left, right, field, index, combo, isFinal) : null;
+        const p = left && right ? planPair(left,right,field,index,combo,isFinal,
+          stage.ui.allSlots(),result.state.stashTiles.length) : null;
+        // A quick sixth pair must not finish before the fifth's wind-up.
+        // The game has already accepted both pairs, so input stays live.
+        const now = stage.clock.fx.rtime * 1000;
+        const delay = animate ? index*250 : 0;
+        if (animate && p) {
+          // Wait in the wells, never on the board under the user's finger.
+          const wait = p.landing ? Math.max(0,nextContact-now-p.contact) : 0;
+          p.draw += wait;
+          p.contact += wait;
+          p.duration += wait;
+          nextContact = now + delay + p.contact + (p.slam ? 245 : 135);
+        }
         if (!index) {
           if (animate && p) sound.play('lift', { x: right.x });
           haptic('light');
@@ -52,14 +66,14 @@ export function jadeFeedback(sound) {
           if (animate && p) stage.ui.creditScore(event.score,event.scoreDelta);
           const fractureDelay = animate && p ? p.hold / 1000 : .034;
           sound.playPairImpact({ x: p?.x, combo, bonus: index > 0, isFinal, fractureDelay, call });
-          haptic(isFinal || combo >= 4 ? 'heavy' : 'medium');
+          haptic(p?.slam ? 'heavy' : 'medium');
           if (animate && p) {
             const curVp = stage.viewport();
-            stage.vfx.pairImpact(p.x, p.y, p.width, combo, index > 0, curVp, isFinal, fractureDelay);
-            stage.boardImpact(p.x, p.y, combo, isFinal, fractureDelay);
+            stage.vfx.pairImpact(p.x,p.y,p.width,combo,index>0,curVp,isFinal,fractureDelay,p.gap/1000);
+            if (p.slam || !p.landing) stage.boardImpact(p.x, p.y, combo, isFinal, fractureDelay);
             // Give the shards time to clear the centre before the score flies out.
             const dst = stage.ui.scoreTarget();
-            const orbCount = clamp(Math.ceil(combo/2), 1, 3);
+            const orbCount = p.slam ? 4 : clamp(Math.ceil(combo/3),1,2);
             stage.clock.after(fractureDelay + .16, () => {
               stage.vfx.spawnScoreOrbs(p.x, p.y, dst.x, dst.y, curVp, orbCount, () => stage.ui.pulseScore());
             }, true);
@@ -75,7 +89,7 @@ export function jadeFeedback(sound) {
         };
 
         if (animate && p) {
-          const side = left.x <= right.x ? -1 : 1;
+          const side = p.landing || left.x <= right.x ? -1 : 1;
           stage.fly(event.firstTile.id, face(event.firstTile), left, p, 'pair', side, delay, {
             onImpact: fireImpact,
           });

@@ -3,9 +3,40 @@ import { Vector3 } from 'three';
 import { porcelainGeometry } from '../src/jade-model.js';
 import { fractureGeometry } from '../src/jade-fracture.js';
 import { advancePair, planPair, pairPath, pairPose } from '../src/jade-pair.js';
+import { tableLayout } from '../src/enamel-table.js';
 
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, a + ' != ' + b);
 const field = { left: 15, top: 200, width: 382, height: 510 };
+// The production path is docked at the rack except for bonus and final pairs.
+for (const [width,height] of [[320,480],[412,892],[844,390],[1366,768]]) {
+  const {slots,field} = tableLayout({width,height,safeTop:0,safeBottom:0});
+  for (const combo of [1,2,4,5,6,10,15,45]) for (const occupied of [0,1,2]) {
+    const a=slots[0], b={x:field.left+field.width*.7,y:field.top+field.height*.9,width:a.width};
+    const to=planPair(a,b,field,0,combo,false,slots,occupied);
+    assert.equal(to.slam,combo%5===0);
+    near(to.draw-to.landing,to.slam ? 300 : 0);
+    near(to.gap,to.slam ? 0 : 50);
+    const poses = [a,b].map((from,i)=>{
+      const side=i*2-1, path=pairPath(from,to,side);
+      return ms=>pairPose({from,to,side,path,elapsed:ms/1000,contact:to.contact/1000});
+    });
+    for (let ms=0;ms<to.duration;ms+=16) for (const pose of poses) {
+      const p=pose(ms);
+      assert(p.width>0 && p.x>=0 && p.x<=width && p.y>0 && p.y<height);
+    }
+    const [left,right] = poses;
+    near(right(to.contact).x-left(to.contact).x,to.width);
+    const kick=to.contact+to.hold+25;
+    assert(right(kick).fracture>0);
+    assert.equal(left(kick).fracture>0,to.slam);
+    if (to.slam) {
+      const gap=t=>right(t).x-left(t).x;
+      assert(gap(to.draw)>2.4*to.width);
+      assert(gap(to.draw+33)-gap(to.contact)>gap(to.draw)-gap(to.draw+33));
+    }
+    for (const pose of poses) near(pose(to.duration).fracture,1);
+  }
+}
 for (const [ax, ay, bx, by] of [[60, 130, 60, 650], [90, 150, 91, 278], [42, 610, 378, 360], [334, 315, 340, 404]]) {
   const a = { x: ax, y: ay, width: 64 }, b = { x: bx, y: by, width: 64 };
   const to = planPair(a, b, field, 0, 1, false);
@@ -103,4 +134,4 @@ const solid = measure(tile), fragments = measure(fractureGeometry(tile));
 assert.equal(fragments.count, 16);
 near(fragments.volume, solid.volume);
 near(fragments.area, solid.area);
-console.log('PASS: accelerated contact, crack and scatter timing, 16 shards, cut orientation, volume and enamel area');
+console.log('PASS: dock, staggered fractures, fifth-pair slam, accelerated contact, 16 shards, cut orientation, volume and enamel area');

@@ -27,7 +27,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   const target = new THREE.Vector3();
   const baseCamPos = new THREE.Vector3();
   const baseCamQuat = new THREE.Quaternion();
-  let baseFov = frontCamera.fov, baseProj8 = 0, baseProj9 = 0, boardSpan = 6;
+  let baseFov = frontCamera.fov, baseShear = 0, baseProj8 = 0, baseProj9 = 0, boardSpan = 6;
   let vp = initialView;
   // Overlay motion often outlasts every object on the table. Keep a copy
   // of the resolved table for those frames, without capturing the HUD.
@@ -49,7 +49,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   const scratch = new THREE.Vector3();
   const unprojPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-  let batch, shadows, fitPoints = [], nodes = new Map(), ids = [], legal = [], legalSet = new Set(), prevLegal = new Set();
+  let batch, shadows, fitPoints = [], layoutTiles = [], nodes = new Map(), ids = [], legal = [], legalSet = new Set(), prevLegal = new Set();
   let keyboard = null, gesture = null, uiGesture = null, hoveredId = null, hoverTiltX = 0, hoverTiltZ = 0;
   let resonantBoardIds = new Set();
   let queued = false, resting = true, isVisible = true, lastNow = performance.now();
@@ -103,6 +103,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     if (Math.abs(camera.fov - fov) > 0.001) {
       camera.fov = fov;
       camera.updateProjectionMatrix();
+      camera.projectionMatrix.elements[1] = baseShear * camera.projectionMatrix.elements[5];
     }
     camera.position.copy(baseCamPos);
     camera.quaternion.copy(baseCamQuat);
@@ -414,7 +415,8 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
     // Fit the full stack inside the felt inset before positioning the HUD.
     camera.fov = frontCamera.fov;
-    fitCamera(camera, fitPoints, target, field.width / field.height);
+    fitCamera(camera, fitPoints, target, field.width / field.height, layoutTiles);
+    baseShear = camera.projectionMatrix.elements[1] / camera.projectionMatrix.elements[5];
     const fitProj8 = camera.projectionMatrix.elements[8];
     const fitProj9 = camera.projectionMatrix.elements[9];
 
@@ -424,6 +426,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     camera.fov = baseFov;
     camera.aspect = vp.width / vp.height;
     camera.updateProjectionMatrix();
+    camera.projectionMatrix.elements[1] = baseShear * camera.projectionMatrix.elements[5];
 
     const fieldCenterY = field.top + field.height * 0.491;
     const ndcCenterY = 1 - (2 * fieldCenterY) / vp.height;
@@ -497,6 +500,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     shuffleStart = -10;
     shakeBad.id = null;
 
+    layoutTiles = list;
     fitPoints = list.flatMap(tile => corners(tilePosition(tile), 0.5, tileSize.length / 2, tileSize.thickness));
     const box = new THREE.Box3().setFromPoints(fitPoints);
     box.getCenter(target);
@@ -537,7 +541,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
         resonantBoardIds.add(tile.id);
       }
       // Compute exact analytical contact & overhang Ambient Occlusion from the 3D grid!
-      let leftContact = 0, rightContact = 0, overhang = 0;
+      let leftContact = 0, rightContact = 0, overhang = 0, underTile = false;
       for (const other of state.remainingTiles) {
         if (other.id === tile.id) continue;
         const dx = other.x - tile.x;
@@ -548,6 +552,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
         } else if (other.z > tile.z) {
           const adx = Math.abs(dx);
           if (adx < 2 && dy < 2) {
+            underTile = true;
             // Exact overlap fraction weighted by layer closeness
             const area = ((2 - adx) * (2 - dy)) / 4;
             const weight = other.z === tile.z + 1 ? 1.0 : 0.45;
@@ -578,7 +583,9 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
         nodes.set(tile.id, node);
       }
       const blocked = !legalSet.has(tile.id);
-      node.ao = [leftContact, rightContact, overhang, blocked ? -1-layerHeight : layerHeight];
+      // A tile locked only by its sides still has an exposed face.
+      const shade = blocked && !underTile ? -1-overhang : overhang;
+      node.ao = [leftContact, rightContact, shade, blocked ? -1-layerHeight : layerHeight];
       if (resonantBoardIds.has(tile.id) && !lastResonance.has(tile.id)) node.resonantSince = gTime;
       node.tileRef = tile;
       const hidden = tile.covered && state.openedCoveredTileId !== tile.id;

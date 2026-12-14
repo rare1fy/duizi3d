@@ -5,16 +5,40 @@ import { clamp, ease, lerp } from './jade-clock.js';
 // have zero speed so the pair can reverse with no visible kink.
 export const sweep = t => t * t * t * (10 + t * (6 * t - 15));
 const drive = t => t * t * (.3 + .7 * t);
+export const fractureGapMs = 50;
+export const isSlam = (combo, bonus, final) => final || (!bonus && combo > 0 && combo % 5 === 0);
+
+// The first tile owns the left well. Its partner can still be in flight
+// when the rack closes up behind them. Keep their destinations independent
+// of later moves, including a third tile landing in a newly freed well.
+function planRackPair(b, field, slots, occupied, combo) {
+  const slam = isSlam(combo, false, false);
+  const i = slam ? 1 : clamp(occupied, 0, 2);
+  const a = slots[i], next = slots[i+1];
+  const x = (a.x + next.x) / 2;
+  const width = a.width * (slam ? 1.34 : 1.08);
+  // On a milestone raise the pair just clear of the incoming rack row.
+  const y = a.y + (slam ? width * .92 : 0);
+  const distance = Math.hypot(b.x - next.x, b.y - y);
+  const landing = Math.round(243 + 102 * clamp(distance / field.height, 0, 1));
+  const windup = slam ? 300 : 0;
+  const draw = landing + windup;
+  const contact = draw + (slam ? 67 : 70);
+  const hold = slam ? 84 : 55;
+  const gap = slam ? 0 : fractureGapMs;
+  const scatter = slam ? 430 : 340;
+  return { x, y, width, landing, windup, draw, contact, hold, gap, scatter, slam,
+    home: (next.x-a.x)*.5, field, duration: contact + hold + gap + scatter };
+}
 
 // The slower of the two lifts determines the beat. Keep room for both
 // the outside edge and the bank even when the pair starts on a rail.
-export function planPair(a, b, field, index, combo, final) {
+export function planPair(a, b, field, index, combo, final, slots, occupied = 0) {
+  if (!index && !final && slots?.length === 4) return planRackPair(b, field, slots, occupied, combo);
   const width = Math.min(field.width * .205, field.height * .15) * (final ? 1.13 : index ? .86 : 1);
   const x = final ? field.left + field.width*.5 : clamp((a.x + b.x) / 2, field.left + 2 * width, field.left + field.width - 2 * width);
-  // Pull a streak towards the rack and leave the playable centre clear.
   // A flower bonus needs its own lane. The very last pair owns the table.
-  const y = final ? field.top + field.height*.51 : combo >= 2 && !index
-    ? field.top + width * 1.03
+  const y = final ? field.top + field.height*.51
     : clamp((a.y + b.y) / 2 + (index ? width * 1.64 : 0),
         field.top + 1.76 * width, field.top + field.height - 1.18 * width);
   const reach = Math.max(Math.hypot(a.x - x, a.y - y), Math.hypot(b.x - x, b.y - y)) / width;
@@ -28,7 +52,8 @@ export function planPair(a, b, field, index, combo, final) {
   const draw = contact - (final ? 130 : 124);
   const hold = final ? 90 : combo >= 3 ? 82 : 76;
   const scatter = 380;
-  return { x, y, width, stride, lead, draw, contact, hold, scatter, duration: contact + hold + scatter };
+  return { x, y, width, stride, lead, draw, contact, hold, gap:0, scatter,
+    slam:final, duration: contact + hold + scatter };
 }
 
 // Distribute the last stroke over whole display frames. Otherwise the
@@ -40,9 +65,42 @@ export function advancePair(elapsed, dt, contact, strikeStart) {
   return frames === 1 ? contact : elapsed + remaining / frames;
 }
 
-// A bowed lift into a shared apex, then gravity and a rising inward
-// force. Streaks sample these same centres in screen space.
+// Share the exact path between the flying tile and its glint.
+function rackPath(from, to, side) {
+  const { x, y, home, field, landing, draw, contact, width, slam } = to;
+  const edge = x + side*width*.5;
+  const dock = x + side*home;
+  const reach = Math.min(width*.96, field.width*.165);
+  const ready = dock + (slam ? side*reach : 0);
+  const start = draw/contact;
+  const arrival = landing/contact;
+  const dist = Math.hypot(dock-from.x, y-from.y);
+  // A waiting tile that is already resting stays planted as its mate
+  // arcs up. A fast double tap preserves the first tile's outgoing speed.
+  const arc = clamp((from.x-field.left)/field.width-.5,-.5,.5) * Math.min(width*1.65,dist*.43);
+  const bend = clamp((from.x+dock)*.5+arc,field.left+width*.48,field.left+field.width-width*.48);
+  const getPoint = (k,out=new Vector2()) => {
+    if (k >= start) {
+      const t = clamp((k-start)/(1-start),0,1);
+      return out.set(lerp(ready,edge,drive(t)),y - (slam ? width*.12*(1-t*t) : 0));
+    }
+    if (k >= arrival) {
+      if (!slam) return out.set(dock,y);
+      const t = Math.max(0,1-(start-k)*contact/to.windup);
+      const p = 1-(1-t*t)**3;
+      return out.set(lerp(dock,ready,p),y-width*.12*p);
+    }
+    const t = clamp(k/arrival*(side < 0 ? 1.27 : 1),0,1);
+    const p = 1-(1-t)**2.55;
+    const carry = t * (1-t)**6 * landing/1000;
+    return out.set(lerp(from.x,dock,p)+2*p*(1-p)*(bend-(from.x+dock)*.5)+(from.vx||0)*carry,
+      lerp(from.y,y,p)+(from.vy||0)*carry);
+  };
+  return {getPoint,width,strikeStart:start,arrival,dist};
+}
+
 export function pairPath(from, to, side) {
+  if (to.landing) return rackPath(from,to,side);
   const { x, y, width, stride } = to;
   const strikeStart = to.draw / to.contact;
   const ready = x + side * width * (.5 + stride);
@@ -84,6 +142,18 @@ export function pairPose(flight) {
     const carry = 1 - lift;
     const bank = lift * (1 - .6 * sweep(u)) * (1 - sweep(Math.min(1, t / .88)));
     const center = path.getPoint(k);
+    if (to.landing) {
+      const arriving = clamp(k/path.arrival,0,1);
+      const bank = 4*arriving*(1-arriving)**2 * Math.min(1,path.dist/to.width);
+      const pull = to.slam ? sweep(clamp(1-(to.draw-k*to.contact)/to.windup,0,1))*(1-drive(t)) : 0;
+      const scale = lerp(from.width,to.width,sweep(clamp((arriving-.39)/.61,0,1)));
+      return {x:center.x, y:center.y, altitude:bank+pull,
+        width:scale*(1+bank*.11+.065*pull),
+        tilt:(from.tilt||0)*carry-.17*bank-.08*pull,
+        roll:(from.roll||0)*carry-side*(.20*bank+.092*pull),
+        twist:(from.twist||0)*carry+side*.17*bank,
+        style:4+.14*bank+.28*pull+.42*drive(t)};
+    }
     return {
       x: center.x, y: center.y,
       altitude: lift * (1 - t * t),
@@ -97,7 +167,10 @@ export function pairPose(flight) {
 
   // Keep opening the cracks and throwing the pieces on separate clocks.
   // The shader takes normalized progress so timing never changes the range.
-  const age = (elapsed - contact) * 1000;
+  const age = Math.max(0,(elapsed - contact)*1000 - (side<0 ? to.gap : 0));
+  if (!age && side < 0 && to.gap) {
+    return {x:to.x-to.width*.5, y:to.y, width:to.width, style:4.27};
+  }
   return {
     x: to.x + side * to.width * .5, y: to.y, width: to.width,
     style: 4.91, side,

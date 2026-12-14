@@ -2,7 +2,7 @@
 // shockwave and gold foil pools. Overlay coordinates are local CSS pixels.
 import * as THREE from 'three';
 import { clamp, lerp, ease, rand } from './jade-clock.js';
-import { advancePair } from './jade-pair.js';
+import { advancePair, isSlam } from './jade-pair.js';
 import { createOffscreenCanvas, prefersReducedMotion } from './platform.js';
 
 const TAU = Math.PI * 2;
@@ -15,8 +15,10 @@ const JADE = new THREE.Color(0x74cc95);
 const MINT = new THREE.Color(0x64e5ae);
 const AMBER = new THREE.Color(0xff9c42);
 const CRIMSON = new THREE.Color(0xff5238);
+const BLUSH = new THREE.Color(0xffcbbe);
+const ROSE = new THREE.Color(0xef5871);
 
-export const TILE = { glow: 0, spark: 1, plum: 2, ring: 3, flare: 4, diamond: 5, streak: 6, disc: 7 };
+export const TILE = { glow: 0, spark: 1, plum: 2, petal: 3, flare: 4, diamond: 5, streak: 6, disc: 7 };
 
 function makeParticleSheet() {
   const canvas = createOffscreenCanvas(512, 64);
@@ -39,7 +41,15 @@ function makeParticleSheet() {
       }
       return clamp((3.0 - d) * 3, 0, 1);
     },
-    (x, y) => Math.max(0, 1 - Math.abs(Math.hypot(x, y) - 5.9) / 1.45),
+    // A curled petal with a notched tip. Keep it in the common atlas.
+    (x, y) => {
+      const v = (y+7)/14;
+      if (v<=0 || v>=1) return 0;
+      const stem = x - 1.9*v*v + .75;
+      const edge = Math.min(5.3*Math.sin(Math.PI*v)**.5*(1.32-v)-Math.abs(stem),
+        y+7-2.8*Math.exp(-stem*stem));
+      return clamp(edge*3,0,1);
+    },
     (x, y) => {
       const ax = Math.abs(x), ay = Math.abs(y);
       // Four tapering rays, pinched into a single high-intensity center.
@@ -59,7 +69,12 @@ function makeParticleSheet() {
       for (let x = 0; x < n; x++) {
         const a = fn((x + 0.5) * (16 / n) - 8, (y + 0.5) * (16 / n) - 8);
         if (a <= 0.003) continue;
-        g.fillStyle = `rgba(255,255,255,${Math.min(1, a)})`;
+        if (tile === TILE.petal) {
+          const fold = x/n - .46 - .12*(y/n)**2;
+          const shine = Math.exp(-Math.abs(fold)*27);
+          const tint = clamp(.84-.38*y/n+(fold>0 ? .09 : -.08)+.4*shine,.22,1);
+          g.fillStyle = `rgba(255,${Math.round(255*tint)},${Math.round(214*tint+40)},${a})`;
+        } else g.fillStyle = `rgba(255,255,255,${Math.min(1, a)})`;
         g.fillRect(tile * 64 + x, y, 1, 1);
       }
     }
@@ -93,7 +108,8 @@ void main() {
     ay = vec2(-d.y, d.x) * size;
   } else {
     float c = cos(rot), s = sin(rot);
-    ax = vec2(c, s) * size;
+    float fold = abs(aMisc.z-3.)<.1 ? .14+.86*abs(sin(rot*1.22)) : 1.;
+    ax = vec2(c, s) * size * fold;
     ay = vec2(-s, c) * size;
   }
   mv.xy += ax * position.x + ay * position.y;
@@ -231,7 +247,8 @@ class ParticlePool {
       ac[i4 + 1] = lerp(this.c0[i3 + 1], this.c1[i3 + 1], k);
       ac[i4 + 2] = lerp(this.c0[i3 + 2], this.c1[i3 + 2], k);
       ac[i4 + 3] = alpha;
-      const scaleT = this.m[i8 + 5] === TILE.plum ? Math.pow(k, 2.6) : ease.outCubic(k);
+      const flower = this.m[i8+5] === TILE.plum || this.m[i8+5] === TILE.petal;
+      const scaleT = flower ? Math.pow(k, 2.6) : ease.outCubic(k);
       am[i4] = lerp(this.s[i2], this.s[i2 + 1], scaleT);
       am[i4 + 1] = this.m[i8 + 3];
       am[i4 + 2] = this.m[i8 + 5];
@@ -777,6 +794,8 @@ export function createOverlayVfx(scene) {
   const flakes = new FlakePool(scene, 220, 31, false);
 
   const slotGlows = [];
+  const railColors = [MINT, GOLD, AMBER, BLUSH, CRIMSON];
+  let railTier = -1, railTime = 0;
   const quadGeo = new THREE.PlaneGeometry(1, 1);
   const contact = contactLight(scene, quadGeo);
   let impactFrame = false;
@@ -939,7 +958,37 @@ export function createOverlayVfx(scene) {
     }
   }
 
-  function pairImpact(x, y, width, combo, bonus, vp, isFinal, fractureDelay) {
+  function bloom(ox,oy,width,combo,delay,final) {
+    // Light travels from the centre seam into the rail. The petals
+    // decelerate quickly, then tumble below the debris on the next beat.
+    if (!final) {
+      const rank = clamp(Math.floor((combo-5)/10),0,railColors.length-1);
+      if (rank>railTier) {
+        railTier = rank;
+        railTime = 1.5;
+      }
+      for (let i=0;i<4;i++) {
+        const slot=slotGlows[i];
+        slot.flash=1+Math.abs(i-1.5)*.28;
+        slot.flashCol.copy(railColors[railTier]);
+      }
+    }
+    for (const side of [-1,1]) {
+      for (let i=0;i<8;i++) {
+        const lane=(i+.5)/8;
+        palpha.emit({
+          px:ox+side*width*rand(.35,.76),py:oy+width*rand(-.34,.34),
+          vx:side*width*(1.35+lane*8.4),vy:width*rand(-2.8,3.35),
+          spin:side*rand(4.1,11),grav:width*rand(8,14),drag:3.85,
+          s0:width*rand(.21,.43),s1:width*.075,tile:TILE.petal,
+          c0:i%3 ? WHITE : BLUSH,c1:ROSE,alpha:.97,fadeIn:.055,
+          delay:delay+.012*i,life:rand(.52,.87)
+        });
+      }
+    }
+  }
+
+  function pairImpact(x, y, width, combo, bonus, vp, isFinal, fractureDelay, gap=0) {
     const { ox, oy } = toOrtho(x, y, vp);
     const tier = clamp(combo, 1, 8);
     contact.start(ox, oy, width);
@@ -951,18 +1000,20 @@ export function createOverlayVfx(scene) {
     const hasLabel = isFinal || (combo >= 2 && !bonus);
     // A single pressure wave reads through the breaking silhouettes. A
     // delayed echo marks milestones without a permanent full-screen glow.
-    const milestone = isFinal || (!bonus && (combo === 3 || combo > 0 && combo % 5 === 0));
-    if (hasLabel) {
+    const milestone = isSlam(combo,bonus,isFinal);
+    if (milestone) {
+      bloom(ox,oy,width,combo,fractureDelay,isFinal);
       const radius = width * (isFinal ? 2.12 : 1.41 + tier * .048);
       rings.spawn({ x:ox, y:oy, z:146, r0:width*.31, r1:radius, sy:.79,
         color:tier>=5 ? GOLD : GOLD_HOT, life:.255, width:.068, fill:.045,
-        alpha:milestone ? .95 : .75, bright:1.32 });
-      if (milestone) rings.spawn({ x:ox, y:oy, z:146, r0:width*.83, r1:radius*1.10,
+        alpha:.95, bright:1.32 });
+      rings.spawn({ x:ox, y:oy, z:146, r0:width*.83, r1:radius*1.10,
         sy:.79, color:GOLD, life:.27, width:.034, alpha:.84, fill:0, delay:.055 });
     }
     for (const end of [-1, 1]) {
       const lift = end > 0 && hasLabel ? .56 : 1;
       for (const side of [-1, 1]) {
+        const scatterAt = fractureDelay + (side<0 ? gap : 0);
         const vx = side * rand(2.7, 5.4);
         const vy = end * lift * rand(7.1, 10.4);
         palpha.emit({
@@ -987,7 +1038,7 @@ export function createOverlayVfx(scene) {
           vx: out, vy: end * width * rand(.8, 2.4),
           tile: TILE.streak, stretch: .48 / width, c0: GOLD_HOT, c1: GOLD_DEEP,
           s0: width * .108, s1: width * .03,
-          delay: fractureDelay - .005, life: .083, drag: 5, fadeIn: .018,
+          delay: scatterAt - .005, life: .083, drag: 5, fadeIn: .018,
         });
         flakes.spawn({
           x, y, z: 150, vx: out * .86, vy: end * width * rand(1.2, 3.3),
@@ -1003,40 +1054,40 @@ export function createOverlayVfx(scene) {
             vx: side * width * rand(6.1,12), vy: end * lift * width * rand(6.3,10.2),
             tile: i ? TILE.diamond : TILE.flare, c0: WHITE, c1: GOLD,
             s0: size, s1: size * .32, rot: .18 * side, spin: side * (i ? 17 : 4),
-            delay: fractureDelay + i * .022, life: rand(.119,.178),
+            delay: scatterAt + i * .022, life: rand(.119,.178),
             grav: width * 25, drag: 6, fadeIn: .12,
           });
         }
-        if (tier >= 4 || bonus || isFinal) {
+        if (milestone || bonus) {
           palpha.emit({
             px: x, py: y, vx: out * .69, vy: end * width * rand(2.7, 4.6),
             tile: TILE.diamond, c0: WHITE, c1: tier >= 6 ? MINT : GOLD,
             s0: width * .093, s1: 1, spin: side * 12,
-            delay: fractureDelay, life: .116, grav: width * 21, drag: 4, fadeIn: .02,
+            delay: scatterAt, life: .116, grav: width * 21, drag: 4, fadeIn: .02,
           });
         }
       }
     }
 
-    if (hasLabel) {
-      // The newest multiplier replaces the previous one on rapid pairs.
+    // Never overwrite a fifth-pair badge before the player can read it.
+    if (hasLabel && (milestone || !stamp.busy || !stamp.slam || stamp.t>=.34)) {
       const st = stamp;
       st.busy = true;
       st.pending = combo;
       st.final = isFinal;
       st.first = true;
-      st.t = -(fractureDelay + (isFinal ? .18 : .035));
-      st.life = isFinal ? .56 : combo >= 5 ? .77 : .66;
-      st.baseW = Math.min(vp.width*.72, width*(isFinal ? 3.16 : 2.38 + tier*.065));
+      st.slam = milestone;
+      st.t = -(fractureDelay + (isFinal ? .18 : milestone ? .036 : .096));
+      st.life = isFinal ? .56 : milestone ? .75 : .50;
+      st.baseW = Math.min(vp.width*.72,width*(isFinal ? 3.16 : milestone ? 3.42 : 2.38));
       st.baseH = st.baseW * st.cv.height / st.cv.width;
-      st.x = clamp(ox, st.baseW * .56, vp.width - st.baseW * .56);
       st.floor = oy + width * (isFinal ? -.28 : .66);
       st.mesh.visible = false;
     }
 
-    if (combo >= 3) {
+    if (milestone) {
       feverMat.uniforms.uCol.value.copy(combo >= 5 ? AMBER : GOLD);
-      feverTarget = milestone ? .32 : .16;
+      feverTarget = .32;
       feverLevel = feverTarget;
     }
   }
@@ -1139,16 +1190,17 @@ export function createOverlayVfx(scene) {
     // Rise into the vacant part of the rack. Return the space immediately
     // when another tile lands, without covering the player's next pair.
     const well = slots?.[0];
-    const canDock = !st.final && slots?.length === 4 && occupied < 2;
+    const canDock = !st.slam && slots?.length === 4 && occupied < 1;
     const rackBottom = well ? well.y + well.boxH * .5 : 0;
     const ceiling = vp.height - rackBottom - 3;
     const fit = canDock ? Math.min(1.12,well.boxH*1.22/st.baseH) :
       clamp((ceiling - st.floor) / (st.baseH * 1.1), .84, 1);
     const h = st.baseH * fit, w = st.baseW * fit;
     const jump = ease.outCubic(Math.min(1,k*3.5));
-    const y = canDock ? vp.height - well.y - h*.38*(1-jump)
-      : Math.min(ceiling - h*.53, st.floor + h*(.34+.32*jump+.21*k));
-    const center = canDock ? (slots[occupied].x + slots[3].x)*.5 : st.x;
+    const y = canDock ? vp.height - well.y - h*.25*(1-jump)
+      : st.final ? st.floor+h*(.34+.32*jump+.21*k)
+      : ceiling-h*(.85-.34*jump);
+    const center = canDock ? (slots[2].x+slots[3].x)*.5 : vp.width*.5;
     if (!st.mesh.visible) {
       // Rasterize on the accent beat, keeping the collision frame light.
       if (st.combo !== st.pending || st.wasFinal !== st.final) {
@@ -1177,7 +1229,7 @@ export function createOverlayVfx(scene) {
     return true;
   }
 
-  function update(dt, rdt, vp, slotAnchors, litMask = 0, reduced = prefersReducedMotion(), occupied = 0) {
+  function update(dt, rdt, vp, slotAnchors, litMask = 0, reduced = prefersReducedMotion(), occupied = 0, windingUp = false) {
     if (reduced) {
       const danger = dangerLevel;
       clear();
@@ -1222,7 +1274,10 @@ export function createOverlayVfx(scene) {
     // Chips keep travelling while the two cracked faces hold still.
     const chipDt = impactFrame ? Math.min(rdt, .006) : rdt;
     impactFrame = false;
-    if (updateStamp(rdt, vp, slotAnchors, occupied)) active = true;
+    if (windingUp && !stamp.slam) {
+      stamp.busy = false;
+      stamp.mesh.visible = false;
+    } else if (updateStamp(rdt, vp, slotAnchors, occupied)) active = true;
     if (padd.update(burstDt)) active = true;
     if (palpha.update(chipDt)) active = true;
     if (rings.update(burstDt)) active = true;
@@ -1232,6 +1287,7 @@ export function createOverlayVfx(scene) {
     if (silk.update(rdt, vp)) active = true;
 
     if (slotAnchors && vp) {
+      railTime = Math.max(0, railTime-rdt);
       for (let i = 0; i < 4; i++) {
         const g = slotGlows[i];
         const a = slotAnchors[i];
@@ -1255,6 +1311,12 @@ export function createOverlayVfx(scene) {
           alpha = .66 + .28 * beat;
           g.mat.uniforms.uPulse.value = -1;
           if (pulse > 0) active = true;
+        } else if (railTime>0) {
+          const sweep = 1.5-railTime-i*.086;
+          g.mat.uniforms.uCol.value.copy(railColors[railTier]);
+          g.mat.uniforms.uPulse.value = (sweep-.26)*1.6;
+          alpha = (.29+.31*Math.exp(-30*(sweep-.54)**2))*Math.min(1,railTime*2.4);
+          active = true;
         }
         if (a && alpha > 0.005) {
           const { ox, oy } = toOrtho(a.x, a.y, vp);
@@ -1295,6 +1357,8 @@ export function createOverlayVfx(scene) {
     silk.clear();
     contact.clear();
     impactFrame = false;
+    railTime = 0;
+    railTier = -1;
     for (const g of slotGlows) { g.flash = 0; g.age = 0; g.signal = 0; g.mesh.visible = false; }
     dangerLevel = 0;
     feverLevel = 0;

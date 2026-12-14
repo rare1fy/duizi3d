@@ -182,6 +182,7 @@ export function tileFlights(atlas) {
     vfxTime += rdt;
     let flying = false;
     let focus = 0;
+    let windingUp = false;
 
     for (const [id, land] of rackLandings) {
       land.t += rdt;
@@ -196,6 +197,7 @@ export function tileFlights(atlas) {
         ? advancePair(prevElapsed, rdt, flight.contact, flight.path.strikeStart)
         : prevElapsed + rdt;
       const t = clamp(flight.elapsed / flight.duration, 0, 1);
+      if (flight.to.slam && flight.elapsed >= flight.contact-.36 && flight.elapsed<flight.contact) windingUp = true;
 
       if (!reduced && flight.path && prevElapsed <= 0 && flight.elapsed > 0) {
         vfx.silkArc(flight.path, vp, flight.contact, flight.side < 0 ? flight.to : null, flight.elapsed);
@@ -238,7 +240,7 @@ export function tileFlights(atlas) {
     shade.material.uniforms.weight.value = .39 * focus * focus * (3 - 2 * focus);
 
     const uiActive = ui.update(rdt, onStarStamp, reduced);
-    const vfxActive = vfx.update(dt, rdt, vp, ui.allSlots(), litMask, reduced, rack.length);
+    const vfxActive = vfx.update(dt, rdt, vp, ui.allSlots(), litMask, reduced, rack.length,windingUp);
     const hasResonance = resonantIds.size > 0 && rack.some(tile => resonantIds.has(tile.id));
     return flying || uiActive || vfxActive || hasResonance;
   }
@@ -304,9 +306,10 @@ export function tileFlights(atlas) {
     let flyIdx = 0;
     for (const [id, flight] of flights) {
       const pose = sample(flight);
-      // Separate depth ranges in the orthographic pass. Keep the collision
-      // on top through the crack, then let incoming tiles cover the debris.
-      const depth = pose.fracture == null ? 750 : pose.fracture === 0 ? 1200 : 300;
+      // Hold the first fan of a heavy impact in front of the next pick.
+      // Once the centre opens, the incoming tile owns the foreground.
+      const lock = pose.fracture === 0 || (flight.to.slam && pose.fracture < .23);
+      const depth = lock ? 1200 : pose.fracture != null ? 300 : flight.to.slam ? 1000 : 750;
       write(id, flight.frame, pose, depth + flyIdx++ * 3);
     }
 

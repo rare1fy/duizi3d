@@ -12,7 +12,7 @@ export function corners(center, halfWidth, halfLength, height) {
 }
 // The rack and collision camera always see the original profile. On the
 // board use a longer lens to keep the top and bottom rows close in scale.
-export const frontCamera = Object.freeze({ fov: 8.6, pitch: 0.407 });
+export const frontCamera = Object.freeze({ fov: 5.4, pitch: 0.407 });
 
 // Project the full solid, including the jade foot, at the board's viewing
 // angle. Tile widths are in model units. Only the overlay is orthographic.
@@ -20,15 +20,33 @@ export function projectedTileRatio(pitch = frontCamera.pitch) {
   return (tileSize.length * Math.cos(pitch) + tileSize.thickness * Math.sin(pitch)) / tileSize.width;
 }
 
-export function fitCamera(camera, points, target, aspect) {
+// A front tower can remain while the row behind is cleared. If the two
+// are bridged, the rules already require clearing the tower first.
+function hasFreeStandingTower(tiles) {
+  return tiles.some(rear => tiles.some(front =>
+    front.z - rear.z >= 4 && rear.y - front.y === 2 && Math.abs(front.x - rear.x) < 2 &&
+    !tiles.some(bridge => bridge.y === rear.y - 1 && bridge.z > rear.z && bridge.z < front.z &&
+      Math.abs(bridge.x - rear.x) < 2 && Math.abs(bridge.x - front.x) < 2)));
+}
+
+export function fitCamera(camera, points, target, aspect, tiles = []) {
   // See more of the front wall on low stacks. On tall layouts return
   // towards overhead so several layers cannot hide the row behind them.
   // Fit once per level, never change the angle as tiles disappear.
   const layers = target.y * 2 / tileSize.thickness;
-  const pitch = THREE.MathUtils.lerp(.505, .384, THREE.MathUtils.smoothstep(layers, 3, 6));
-  const back = new THREE.Vector3(0, Math.cos(pitch), Math.sin(pitch));
+  const height = THREE.MathUtils.smoothstep(layers, 3, 7);
+  const pitch = hasFreeStandingTower(tiles) ? .194 :
+    THREE.MathUtils.lerp(.408, .256, THREE.MathUtils.smoothstep(layers, 3, 6));
+  // A small view of the right wall separates stacked pieces even when
+  // the row below hides their feet. Reduce the parallax for tall towers.
+  const side = layers < 1.5 ? 0 : THREE.MathUtils.lerp(.216, .078, height);
+  const back = new THREE.Vector3(Math.sin(side) * Math.cos(pitch), Math.cos(side) * Math.cos(pitch), Math.sin(pitch));
+  camera.up.set(0, 0, -1);
   const right = new THREE.Vector3().crossVectors(camera.up, back).normalize();
-  const up = new THREE.Vector3().crossVectors(back, right);
+  // Correct the film plane so horizontal rows still follow the table.
+  // Use the same projection when framing, drawing and picking.
+  const shear = -Math.sin(pitch) * Math.tan(side);
+  const up = new THREE.Vector3().crossVectors(back, right).addScaledVector(right, shear);
   const vertical = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   const local = points.map(point => {
     const rel = point.clone().sub(target);
@@ -62,6 +80,7 @@ export function fitCamera(camera, points, target, aspect) {
   camera.lookAt(target);
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
+  camera.projectionMatrix.elements[1] = shear * camera.projectionMatrix.elements[5];
   camera.projectionMatrix.elements[8] = (extent.left + extent.right) / 2;
   camera.projectionMatrix.elements[9] = (extent.top + extent.bottom) / 2;
   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
@@ -283,6 +302,12 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
             wall+=.09*gloss+.088*gauss((h-.631)*40.);
             shell=mix(shell,wall,smoothstep(.398,.413,h));
           }
+          // The window is on the left. Keep the short right wall darker
+          // than the front and light the joint between adjacent pieces.
+          float side=smoothstep(.39,.49,pos.x);
+          shell*=1.-side*.22;
+          shell+=vec3(.14,.108,.052)*side*gauss((h-.36)*26.);
+          shell*=.54+.46*smoothstep(.015,.092,h);
         }
 
         float clearcoat=0.;
@@ -320,9 +345,10 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
 
         vec3 color=mix(sRGBTransferEOTF(vec4(shell,1.)).rgb,decal,mask);
         float crease=occ.x*gauss((p.x+.5)*36.)+occ.y*gauss((p.x-.5)*36.);
-        float exposure=(1.-.20*crease)*(1.-.175*occ.z)*(.90+.10*layer);
+        float overhang=occ.z<0. ? -1.-occ.z : occ.z;
+        float exposure=(1.-.36*crease)*(1.-.185*overhang)*(.89+.11*layer);
         color*=exposure;
-        float polish=(1.-.55*occ.z)*(.84+.16*layer);
+        float polish=(1.-.55*overhang)*(.84+.16*layer);
         color+=vec3(.98,1.,1.)*upper*polish*clearcoat*(1.-.948*mask);
         if(mask>0.){
           float bandLight=gauss((pos.x+.41*pos.y+.15+view.x*.88+view.y*.36)*16.);
@@ -353,9 +379,16 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
           color += heat * vec3(.097,.055,.021) * (1. - .83 * mask);
           color += vec3(.01,.113,.047) * (1. - smoothstep(0.,.065,h));
         #endif
-        // A neutral black veil, including the icon and specular highlights.
-        // Keep depth writes opaque so overlapping tiles never show through.
-        if(blocked) color=min(color,vec3(1.))*.325;
+        // Blocked faces keep a neutral veil at every elevation. Preserve
+        // the bevel and jade backing as a continuous edge of the layer.
+        if(blocked){
+          float face=(occ.z<0. ? .30 : .18)+.176*layer;
+          float border=1.-smoothstep(.03,.085,edge);
+          float veil=mix(.66+.12*layer,face,upper*(1.-.53*border));
+          color=min(color,vec3(1.))*veil;
+          float rim=gauss((edge-.046)*66.)*upper;
+          color+=vec3(.99,.91,.74)*rim*(.13+.20*layer);
+        }
         gl_FragColor=vec4(color,1.);
         #include <colorspace_fragment>
       }
@@ -405,11 +438,11 @@ export function contactShadows(batch) {
       void main() {
         // Tight occlusion under the foot plus a soft penumbra cast
         // from the high window on the left.
-        float a=.52*footprint(v-vec2(.026,.062),.095)
-               +.36*footprint(v-vec2(.042,.089),.196)
-               +.235*footprint(v-vec2(.073,.129),.304);
+        float a=.58*footprint(v,.087)
+               +.48*footprint(v-vec2(.073,.075),.176)
+               +.315*footprint(v-vec2(.154,.158),.248);
         a=min(.94,a);
-        gl_FragColor=vec4(.085,.039,.015,a*weight);
+        gl_FragColor=vec4(.047,.027,.011,a*weight);
       }
     `,
   });

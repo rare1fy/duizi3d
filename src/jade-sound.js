@@ -1,5 +1,6 @@
 import { isWeChat, onAppVisibility } from './platform.js';
 import { callFor } from './jade-calls.js';
+import { fractureGapMs, isSlam } from './jade-pair.js';
 
 // Short, close-miked Foley, generated locally with Stable Audio 3 Medium.
 // All attacks, rebounds and their relative timing are in the samples.
@@ -75,8 +76,7 @@ function createMix(ctx) {
   const bell = bus(3100,-2.3,.95);
   const speech = bus(2200,1.7,.7);
   const garden = bus(1900,-2,.75);
-  // Reinforce the body of the recorded click, and the tuned fundamental
-  // below the glass sample. Bake these two short resonances once.
+  // Bake the short, damped ceramic body once.
   function resonance(length, sample) {
     if (!ctx.createBuffer) return null;
     const rate = ctx.sampleRate;
@@ -92,11 +92,6 @@ function createMix(ctx) {
   const body = resonance(.094, t =>
     .26*Math.sin(tau*(196*t+.96*(1-Math.exp(-t*162))))*Math.exp(-t*56)
     + .14*Math.sin(tau*438*t)*Math.exp(-t*76));
-  const chime = resonance(.48, t => {
-    const a = tau * 783.99 * t;
-    return .118*Math.sin(a)*Math.exp(-t*9.8) + .043*Math.sin(a*2.007)*Math.exp(-t*19)
-      + .029*Math.sin(a*3.88)*Math.exp(-t*33);
-  });
   // Early reflected sound gives the clack body on a phone speaker.
   if (ctx.createDelay && ctx.createBiquadFilter) {
     const echo = ctx.createDelay(.08), wall = ctx.createBiquadFilter(), wet = ctx.createGain();
@@ -118,7 +113,7 @@ function createMix(ctx) {
     p.setTargetAtTime(1,end,.092);
   }
   return {
-    speech, garden, body, chime,
+    speech, garden, body,
     forCue(cue) {
       if (cue === 'pair' || cue === 'rack' || cue === 'crack') return hits;
       if (cue === 'ring' || cue === 'win') return bell;
@@ -417,33 +412,24 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     const t = context.currentTime;
     const rapid = t - (lastStart.get('pair') ?? -Infinity) < .085;
     lastStart.set('pair', t);
-    const tier = clamp(combo - 1, 0, 8);
-    const gain = (bonus ? .86 : 1) * (rapid ? .72 : 1);
-    const pitch = (bonus ? 1.045 : .98) + tier * .016;
-    // Keep the hard contact in front. The two short porcelain takes include
-    // their own falling chips, with no separate source per visual fragment.
-    play('pair', { x, gain, pitch, at: t });
+    const slam = isSlam(combo,bonus,isFinal);
+    const gain = (bonus ? .78 : 1) * (rapid ? .72 : 1);
+    // The two fractures move across the rack from right to left. Impact
+    // weight comes from the porcelain and the wood, never from note pitch.
+    const span = getWidth() * .105;
+    play('pair', { x, gain:gain*(slam ? 1.09 : .86), pitch:slam ? .935 : 1, at:t });
     if (!rapid) {
-      if (mix.body) play('pair',{at:t,delay:.004,resonance:mix.body,pitch:.96,gain:isFinal ? 1.22 : .94});
-      // A lower, short wooden contact under the ceramic attack.
-      play('rack', { x, at: t, pitch: .62, delay: .008,
-        gain: gain * (isFinal ? 1.23 : .84 + .041*tier), jitter: .025 });
+      if (mix.body) play('pair',{at:t,delay:.004,resonance:mix.body,pitch:slam ? .89 : .99,gain:slam ? 1.36 : .79});
+      play('rack', { x, at:t, pitch:slam ? .56 : .68, delay:.008,
+        gain:gain*(slam ? 1.26 : .78), jitter:.025 });
     }
     play('crack', {
-      x, at: t, delay: fractureDelay, pitch: 1 + tier * .004, jitter: .048,
-      gain: gain * (rapid ? .58 : bonus ? .75 : 1.22),
+      x:slam ? x : x+span, at:t, delay:fractureDelay, jitter:.042,
+      gain:gain*(rapid ? .62 : slam ? 1.38 : 1.03),
     });
-    if (!rapid && !bonus && (combo >= 2 || isFinal)) {
-      // The recorded bell is near G6. Rise through the pentatonic scale,
-      // answering every milestone with a higher, lighter chime.
-      const melody = [.444,.5,.594,.667,.75,.89,1,1.123,1.334];
-      const note = isFinal ? 1 : melody[(combo-2)%melody.length];
-      if (mix.chime) play('ring',{at:t,delay:fractureDelay+.016,resonance:mix.chime,
-        pitch:note, gain:.89+.052*tier, jitter:0});
-      play('ring', { x, at:t, delay:fractureDelay+.024, pitch:note, gain:1.14+tier*.055, jitter:.002 });
-      if (isFinal || combo===3 || combo%5===0) {
-        play('ring',{at:t,delay:fractureDelay+.119,pitch:Math.min(1.5,note*1.5),gain:.70,jitter:0});
-      }
+    if (!rapid && !bonus) {
+      if (slam) play('touch', {x, at:t, delay:fractureDelay+.065, gain:.74, pitch:.88});
+      else play('crack', {x:x-span, at:t, delay:fractureDelay+fractureGapMs/1000, gain:.76, pitch:.94, jitter:.045});
     }
     if (!bonus) void nameTile(call,t+fractureDelay+.108);
   }
@@ -478,10 +464,9 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
   }
 
   function playStarStamp(index) {
-    if (mix?.chime) play('ring',{resonance:mix.chime,pitch:[.667,.89,1.334][index],gain:1.12,jitter:0});
-    play('ring', { gain: 1.46, pitch: [.667, .89, 1.334][index], jitter: .002 });
-    play('rack', { gain: .90, pitch: .84 + index * .103 });
-    if (index === 2) play('ring', { delay: .09, pitch: 1, gain: .81, jitter: 0 });
+    play('rack', {gain:index===2 ? 1.08 : .82,pitch:.89});
+    play('touch', {gain:.87,pitch:1.08,delay:.014});
+    if (index === 2) play('ring', {delay:.042,gain:.68,jitter:0});
   }
 
   function playWinFanfare(announce = false) {
@@ -491,7 +476,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
   function playRecord() {
     play('rack',{gain:.97,pitch:.69,jitter:.008});
     play('touch',{gain:.76,pitch:1.20,delay:.033});
-    play('ring',{gain:.95,pitch:1.5,delay:.054,jitter:0});
+    if (mix?.body) play('rack',{resonance:mix.body,gain:.84,pitch:.82,delay:.008});
   }
 
   function clear(keepGate=false) {
