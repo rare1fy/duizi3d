@@ -11,7 +11,7 @@ const showcase = !isWeChat && typeof location !== 'undefined' && new URLSearchPa
 let stage = null;
 
 let config, game, art, lease = null, pending = 0, marks = [], markedSlots = [], bad = null;
-let prefs = { variant: 'a', number: 1, marker: '', skin: 'enamel', background: 'background-1', sound: true, haptics: true };
+let prefs = { variant: 'a', number: 1, marker: '', skin: 'enamel', background: 'background-1', sound: true, ambience: true, haptics: true };
 if (!showcase) {
   const saved = storage.get('jade-table-v3');
   const legacy = storage.get('jade-table-v2') || storage.get('jade-table-v1');
@@ -63,6 +63,7 @@ function start() {
   effects.clear();
   sound.clear();
   sound.setEnabled(prefs.sound);
+  sound.setAmbience(prefs.ambience);
   setHapticsEnabled(prefs.haptics !== false);
   stage.ui.closeModal();
   stage.ui.resetFeedback();
@@ -199,6 +200,7 @@ function openSettingsSheet() {
     skin: prefs.skin,
     background: prefs.background,
     sound: prefs.sound,
+    ambience: prefs.ambience,
     haptics: prefs.haptics !== false,
     skins,
     backgrounds,
@@ -307,8 +309,6 @@ async function handleAction(actionId, x) {
       number: Math.max(1, Math.min(9999, draft.number)),
       skin: draft.skin,
       background: draft.background,
-      sound: draft.sound,
-      haptics: draft.haptics,
     });
     start();
     return;
@@ -337,16 +337,17 @@ async function handleAction(actionId, x) {
       skins: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'tile'),
       backgrounds: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'background'),
     });
-  } else if (actionId === 'set:sound') {
-    const nextSound = !draft.sound;
-    stage.ui.updateSettingsDraft({ sound: nextSound });
-    prefs.sound = nextSound;
-    sound.setEnabled(nextSound);
-  } else if (actionId === 'set:haptics') {
-    const nextH = !draft.haptics;
-    stage.ui.updateSettingsDraft({ haptics: nextH });
-    prefs.haptics = nextH;
-    setHapticsEnabled(nextH);
+  } else if (actionId === 'set:sound' || actionId === 'set:ambience' || actionId === 'set:haptics') {
+    // Feedback switches apply immediately, even when resuming the current hand.
+    const key = actionId.slice(4);
+    const enabled = !draft[key];
+    prefs[key] = enabled;
+    stage.ui.updateSettingsDraft({ [key]: enabled });
+    if (key === 'sound') sound.setEnabled(enabled);
+    else if (key === 'ambience') sound.setAmbience(enabled);
+    else setHapticsEnabled(enabled);
+    save();
+    refresh();
   }
   stage.request();
 }

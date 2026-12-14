@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { frontCamera, jadeBatch, projectedTileRatio, tileSize } from './jade-model.js';
 import { clamp, lerp, ease } from './jade-clock.js';
-import { pairPath, pairPose } from './jade-pair.js';
+import { advancePair, pairPath, pairPose, sweep } from './jade-pair.js';
 import { fractureGeometry } from './jade-fracture.js';
 import { createOverlayVfx } from './jade-vfx.js';
 import { createJadeUI } from './jade-ui.js';
@@ -123,15 +123,17 @@ export function tileFlights(atlas) {
       };
     }
 
-    // Accelerate out of the stack and tip into the well with some
-    // downward velocity remaining to carry into the landing spring.
-    const p = mode === 'rack' ? t * (.4 + t * (1.74 - 1.14 * t)) : ease.inOutCubic(t);
-    const arc = 6.75 * t * (1 - t) * (1 - t);
+    // Start tilted before travelling, then coast into the well with a
+    // little velocity left for the landing. Bend by distance, not time.
+    const rackTrip = mode === 'rack';
+    const p = rackTrip ? .8 * sweep(t) + .2 * t * t : ease.inOutCubic(t);
+    const arc = rackTrip ? 16 * t * t * (1 - t) ** 2 : 6.75 * t * (1 - t) ** 2;
+    const bend = rackTrip ? 4 * p * (1 - p) : arc;
     const lift = Math.min(from.width * .54, Math.hypot(from.x - to.x, from.y - to.y) * .24);
     const scalePop = 1 + arc * .073;
     return {
-      x: lerp(from.x, to.x, p) - side * arc * lift * .52,
-      y: lerp(from.y, to.y, p) - arc * lift,
+      x: lerp(from.x, to.x, p) - side * bend * lift * .74,
+      y: lerp(from.y, to.y, p) - bend * lift,
       altitude: arc,
       width: lerp(from.width, to.width, p) * scalePop,
       tilt: -arc * .126,
@@ -144,7 +146,17 @@ export function tileFlights(atlas) {
 
   function point(id) {
     const flight = flights.get(id);
-    return flight && sample(flight);
+    if (!flight) return;
+    const pose = sample(flight);
+    if (flight.mode === 'rack' && flight.elapsed > 0) {
+      const dt = Math.min(flight.elapsed, .005);
+      const prev = sample({ ...flight, elapsed: flight.elapsed - dt });
+      const dx = pose.x - prev.x, dy = pose.y - prev.y;
+      const gain = Math.min(1 / dt, pose.width * 24 / Math.max(.001, Math.hypot(dx, dy)));
+      pose.vx = dx * gain;
+      pose.vy = dy * gain;
+    }
+    return pose;
   }
 
   function launch(id, frame, from, to, mode, side, delayMs = 0, callbacks = null) {
@@ -180,10 +192,9 @@ export function tileFlights(atlas) {
     for (const [id, flight] of flights) {
       const prevElapsed = flight.elapsed;
       // A nearby second hit must not freeze shards that are already airborne.
-      flight.elapsed += rdt;
-      if (flight.path && !flight.impacted && flight.elapsed >= flight.contact) {
-        flight.elapsed = flight.contact;
-      }
+      flight.elapsed = flight.path && !flight.impacted
+        ? advancePair(prevElapsed, rdt, flight.contact, flight.path.strikeStart)
+        : prevElapsed + rdt;
       const t = clamp(flight.elapsed / flight.duration, 0, 1);
 
       if (!reduced && flight.path && prevElapsed <= 0 && flight.elapsed > 0) {

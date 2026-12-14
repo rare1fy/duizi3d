@@ -1,3 +1,5 @@
+import { isWeChat, onAppVisibility } from './platform.js';
+
 // Short, close-miked Foley, generated locally with Stable Audio 3 Medium.
 // All attacks, rebounds and their relative timing are in the samples.
 const takes = {
@@ -52,6 +54,8 @@ function makeOutput(ctx) {
 export function jadeSound(getWidth = () => 390, prewarm = false) {
   let context, master, waking, enabled = true, generation = 0;
   let firstImpactAt = 0;
+  let ambience = true, visible = typeof document === 'undefined' || !document.hidden;
+  let garden, loadingGarden = false, playingGarden, cursor = 0;
   const voices = new Set(), lastTake = new Map(), lastStart = new Map();
   const buffers = new Map();
   const pending = new Map();
@@ -89,6 +93,59 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     } catch { /* One unavailable take should not prevent play. */ }
   })).then(() => { decoder = null; });
 
+  // A continuous bed has its own lifetime. Do not include it in the Foley
+  // pool, trim it as a transient, or restart it when dealing a new level.
+  async function loadGarden() {
+    loadingGarden = true;
+    try {
+      const res = await fetch('./data/jade-audio/garden.mp3');
+      if (res.ok) garden = await context.decodeAudioData(await res.arrayBuffer());
+    } catch { /* Play without ambience if the host cannot decode it. */ }
+    finally { loadingGarden = false; }
+    if (garden) syncGarden();
+  }
+
+  function syncGarden() {
+    if (!context) return;
+    const now = context.currentTime;
+    // Both ends include identical handles outside the authored loop.
+    const begin = .4, length = 51.2;
+    if (!enabled || !ambience || !visible) {
+      if (!playingGarden) return;
+      const { source, volume, started } = playingGarden;
+      playingGarden = null;
+      cursor = (cursor + now - started) % length;
+      if (volume.gain.setTargetAtTime) volume.gain.setTargetAtTime(0, now, .018);
+      else volume.gain.value = 0;
+      source.stop(now + .1);
+      return;
+    }
+    if (playingGarden || loadingGarden) return;
+    if (!garden) { void loadGarden(); return; }
+    const source = context.createBufferSource();
+    const volume = context.createGain();
+    source.buffer = garden;
+    source.loop = true;
+    source.loopStart = begin;
+    source.loopEnd = begin + length;
+    volume.gain.value = 0;
+    if (volume.gain.setTargetAtTime) volume.gain.setTargetAtTime(.17, now, .32);
+    else volume.gain.value = .17;
+    source.connect(volume);
+    volume.connect(master);
+    source.onended = () => { source.disconnect(); volume.disconnect(); };
+    source.start(now, begin + cursor);
+    playingGarden = { source, volume, started: now };
+  }
+
+  if (isWeChat || typeof document !== 'undefined') {
+    onAppVisibility(value => {
+      visible = value;
+      if (visible && context) unlock();
+      else syncGarden();
+    });
+  }
+
   function unlock() {
     if (!enabled) return;
     if (!context) {
@@ -105,6 +162,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
         waking = Promise.resolve(context.resume?.()).catch(() => {}).finally(() => { waking = null; });
       } catch {}
     }
+    syncGarden();
   }
 
   function audible() {
@@ -272,8 +330,12 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     setEnabled(value) {
       const turningOn = value && !enabled;
       enabled = value;
-      if (!value) clear();
+      if (!value) { clear(); syncGarden(); }
       else if (turningOn) unlock();
+    },
+    setAmbience(value) {
+      ambience = value;
+      syncGarden();
     },
   };
 }

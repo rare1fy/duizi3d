@@ -301,8 +301,10 @@ export function createDialogs(state, layout, hitZones) {
     heading('选择牌谱', wide ? 202 : 347, secondColumn);
     const variants = ['a', 'b', 'c', 'd'].map(id => ({ id, displayName: id.toUpperCase() }));
     choices(variants, wide ? 221 : 362, 'set:var:', d.variant, 4, secondColumn);
-    for (const [key, label, x] of [['sound', '音效', 25], ['haptics', '震动', 179]]) {
-      button(g, 'set:' + key, label + (d[key] ? '   开' : '   关'), x, wide ? 221 : 408, 148, 37, d[key] ? emerald : cream);
+    for (const [key, label, x, w] of [['sound', '声音', 25, 88], ['ambience', '环境音', 119, 114], ['haptics', '震动', 239, 88]]) {
+      const muted = key === 'ambience' && d.ambience && !d.sound;
+      const status = muted ? '暂停' : d[key] ? '开' : '关';
+      button(g, 'set:' + key, label + '  ' + status, x, wide ? 221 : 408, w, 37, d[key] && !muted ? emerald : cream);
     }
     button(g, 'set:cancel', '继续本局', width / 2 - 151, height - 72, 130, 45, cream, 17);
     button(g, 'set:apply', '按设置开局', width / 2 - 13, height - 72, 164, 45, red, 18);

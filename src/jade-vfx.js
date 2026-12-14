@@ -2,6 +2,7 @@
 // shockwave and gold foil pools. Overlay coordinates are local CSS pixels.
 import * as THREE from 'three';
 import { clamp, lerp, ease, rand } from './jade-clock.js';
+import { advancePair } from './jade-pair.js';
 import { createOffscreenCanvas, prefersReducedMotion } from './platform.js';
 
 const TAU = Math.PI * 2;
@@ -708,9 +709,8 @@ function silkPool(scene, geometry) {
       const { mesh, curve, duration, width } = s;
       if (!curve) continue;
       // Match the tile's partial first frame and its exact contact sample.
-      const elapsed = s.elapsed + (s.firstElapsed ?? rdt);
+      s.elapsed = advancePair(s.elapsed, s.firstElapsed ?? rdt, duration, curve.strikeStart);
       s.firstElapsed = null;
-      s.elapsed = s.elapsed < duration ? Math.min(duration, elapsed) : elapsed;
       const fade = 1 - Math.max(0, s.elapsed - duration) / .048;
       mesh.visible = false;
       if (fade <= 0) {
@@ -720,7 +720,7 @@ function silkPool(scene, geometry) {
       active = true;
       const k = Math.min(1, s.elapsed / duration);
       // Use a fixed 22 ms shutter independent of FPS. Never look back
-      // through the turn from the diagonal lift into the horizontal strike.
+      // through the turn from the lift into the inward strike.
       const strike = k >= curve.strikeStart;
       const back = Math.max(strike ? curve.strikeStart : 0, k - .022 / duration);
       const span = (k - back) * duration;

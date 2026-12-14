@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { Vector3 } from 'three';
 import { porcelainGeometry } from '../src/jade-model.js';
 import { fractureGeometry } from '../src/jade-fracture.js';
-import { planPair, pairPath, pairPose } from '../src/jade-pair.js';
+import { advancePair, planPair, pairPath, pairPose } from '../src/jade-pair.js';
 
 const near = (a, b) => assert(Math.abs(a - b) < 1e-6, a + ' != ' + b);
 const field = { left: 15, top: 200, width: 382, height: 510 };
-for (const [ax, ay, bx, by] of [[60, 130, 60, 650], [42, 610, 378, 360], [334, 315, 340, 404]]) {
+for (const [ax, ay, bx, by] of [[60, 130, 60, 650], [90, 150, 91, 278], [42, 610, 378, 360], [334, 315, 340, 404]]) {
   const a = { x: ax, y: ay, width: 64 }, b = { x: bx, y: by, width: 64 };
   const to = planPair(a, b, field, 0, 1, false);
   const contact = to.contact / 1000;
@@ -15,22 +15,33 @@ for (const [ax, ay, bx, by] of [[60, 130, 60, 650], [42, 610, 378, 360], [334, 3
     const pose = elapsed => pairPose({ from, to, side, path, contact, elapsed });
     near(pose(0).x, from.x);
     near(pose(0).y, from.y);
-    // No vertical drift or braking on the final stroke, even for a
-    // same-column draw. The intact and fractured poses meet edge to edge.
+    // The lift starts and ends much slower than the middle of the sweep.
+    const at = t => path.getPoint(t * path.strikeStart);
+    const mid = at(.4).distanceTo(at(.6));
+    assert(mid > 3 * at(0).distanceTo(at(.1)));
+    assert(mid > 3 * at(.9).distanceTo(at(1)));
+    // Both sides fall from a shared apex. Sample displayed frames too:
+    // a tiny last step at a fractional contact time feels like braking.
     const edge = to.x + side * to.width / 2;
-    let gap, speed = 0;
-    for (let step = 0; step <= 6; step++) {
-      const p = pose((to.draw + (to.contact - to.draw) * step / 6) / 1000);
-      near(p.y, to.y);
-      near(p.width, to.width);
-      const distance = (p.x - edge) * side;
-      if (step) {
-        assert(gap - distance > speed);
-        speed = gap - distance;
+    assert(at(1).y < to.y - to.width * .2);
+    for (const hz of [30, 60, 120]) {
+      let time = 0, previous, speed = 0;
+      while (time < contact) {
+        time = advancePair(time, 1 / hz, contact, path.strikeStart);
+        if (time < to.draw / 1000) continue;
+        const p = pose(time);
+        if (previous) {
+          const inward = (previous.x - p.x) * side;
+          assert(inward > speed && p.y > previous.y);
+          speed = inward;
+        }
+        near(p.width, to.width);
+        previous = p;
       }
-      gap = distance;
+      near(time, contact);
+      near(previous.x, edge);
+      near(previous.y, to.y);
     }
-    near(gap, 0);
     near(path.getPoint(1).x, edge);
     const opening = pose(contact + to.hold / 2000);
     near(opening.pressure, .5);
