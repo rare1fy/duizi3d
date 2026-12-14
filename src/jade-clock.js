@@ -31,26 +31,6 @@ export const ease = {
   },
 };
 
-// Integrate a smooth velocity ramp. Its average speed is exactly midway
-// between the two endpoints, so the joins have no stop or speed jump.
-function rampDistance(u, v0, v1) {
-  return u * v0 + (v1 - v0) * u * u * u * (1 - .5 * u);
-}
-
-// Tile and silk share the same path parameter. In a 210 ms approach the
-// first 40 ms allow the lift to read and the last 65 ms drive the strike.
-export function pairProgress(k) {
-  const u = clamp(k, 0, 1);
-  const lift = .19, strike = .69, cruise = .98, start = .16;
-  if (u < lift) return lift * rampDistance(u / lift, start, cruise);
-  const lifted = lift * (start + cruise) * .5;
-  if (u <= strike) return lifted + (u - lift) * cruise;
-  const drawn = lifted + (strike - lift) * cruise;
-  const span = 1 - strike;
-  const end = 2 * (1 - drawn) / span - cruise;
-  return drawn + span * rampDistance((u - strike) / span, cruise, end);
-}
-
 export function createClock() {
   const fx = {
     trauma: 0,

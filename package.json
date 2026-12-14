@@ -1,5 +1,5 @@
 {
   "name":"duizi-3d","private":true,"version":"1.0.0","type":"module",
-  "scripts":{"start":"node serve.mjs","import-game":"node tools/import.mjs","check":"node tools/verify.mjs && node tools/verify-camera.mjs"},
+  "scripts":{"start":"node serve.mjs","import-game":"node tools/import.mjs","check":"node tools/verify.mjs && node tools/verify-camera.mjs && node tools/verify-impact.mjs"},
   "dependencies":{"three":"0.180.0"}
 }

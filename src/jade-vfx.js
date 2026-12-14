@@ -1,7 +1,7 @@
 // Board-space reactions and screen-space flight effects share the particle,
 // shockwave and gold foil pools. Overlay coordinates are local CSS pixels.
 import * as THREE from 'three';
-import { clamp, lerp, ease, rand, pairProgress } from './jade-clock.js';
+import { clamp, lerp, ease, rand } from './jade-clock.js';
 import { createOffscreenCanvas, prefersReducedMotion } from './platform.js';
 
 const TAU = Math.PI * 2;
@@ -520,8 +520,8 @@ void main() {
 }
 `;
 
-// The light sits on the bevels where the tiles meet. Keep it narrow so
-// neither symbol is obscured. uAge is in seconds relative to first contact.
+// A porcelain-white edge and a thin brass lip flash along the seam.
+// This is timed in real seconds, including the short freeze on contact.
 function contactLight(scene, geometry) {
   const mat = new THREE.ShaderMaterial({
     uniforms: { uAge: { value: 0 } },
@@ -536,49 +536,34 @@ function contactLight(scene, geometry) {
       varying vec2 vUv;
       uniform float uAge;
       void main() {
-        // Distances are measured in tile widths. The impact has a white
-        // cutting edge, a warm shoulder, and only a few frames of falloff.
-        vec2 p = abs((vUv - .5) * vec2(3.86, 1.54));
-        float t = max(0., uAge);
-        float entry = smoothstep(-.055, 0., uAge);
-        float snap = step(0., uAge) * (1. - smoothstep(.015,.079,t));
-        float edge = abs(p.x - (.017 + .077 * p.y));
-        float bounce = exp(-edge * 14.) * (1. - smoothstep(.12, .68, p.y));
-        float seam = exp(-edge * 74.) * (1. - smoothstep(.15, .49, p.y));
-        float warm = (.46 * bounce + .4 * seam) * entry * (1. - smoothstep(.01,.115,t));
-        vec2 d = p / vec2(.46,.66);
-        float aa = max(.006, fwidth(d.x) * .6);
-        float point = sqrt(d.x) + sqrt(d.y);
-        float star = 1. - smoothstep(.95 - aa, 1. + aa, point);
-        float rays = exp(-d.x * 69.) * (1. - smoothstep(.3,1.,d.y))
-                   + exp(-d.y * 55.) * (1. - smoothstep(.3,1.,d.x));
-        float core = (star + rays + 1.62 * exp(-dot(d,d) * 36.)) * snap;
+        vec2 p = abs((vUv - .5) * vec2(.86, 2.54));
+        float aa = max(.002, fwidth(p.x) * .64);
+        float run = min(1., uAge * 29.);
+        float flash = 1. - smoothstep(.012, .048, uAge);
+        float hot = 1. - smoothstep(.018, .054, uAge);
 
-        // Paired, travelling chisel-shaped sparks start at the outside
-        // edges. A break over each suit keeps the glyph readable.
-        float run = min(t * 13., 1.);
-        float x = p.x - run * .35;
-        float line = abs(p.y - (.035 + .126 * (x - .87)));
-        float taper = smoothstep(.85,1.02,x) * (1. - smoothstep(1.08,1.55,x));
-        float width = (.011 + .026 * taper) * (1. - .67 * run);
-        float jet = (1. - smoothstep(.003,width + .003,line)) * taper;
-        float hot = (jet + .49 * exp(-line * 23.) * taper) * snap;
-        float gold = (exp(-point * 2.18) + 1.1 * exp(-dot(d,d) * 14.)) * snap;
-        // Six small flecks converge with the faces. They share the
-        // approach clock so a prior pair cannot delay the cue.
-        float cue = 0.;
-        if (uAge < 0.) {
-          vec2 q = p / vec2(.65,.37);
-          float d = min(q.x, abs(q.x * .5 - q.y * .8660254));
-          float fraction = clamp(-uAge / .064, 0., 1.);
-          float radial = abs(length(q) - fraction);
-          cue = (1. - smoothstep(.008,.032,d)) * (1. - smoothstep(.014,.18,radial))
-              * smoothstep(.02,.21,fraction) * (1. - smoothstep(.72,1.,fraction));
-        }
-        float alpha = warm + core + hot + gold + cue;
+        // Needle points throw past the top and bottom bevels while the
+        // core narrows. A short transverse facet marks the actual hit.
+        float tip = .99 + .235 * run;
+        float bevel = max(0., 1. - p.y / tip);
+        float flare = max(0., 1. - p.y * 6.8);
+        float width = (.038 * bevel + .144 * flare * flare) * (1. - .58 * run);
+        float d = p.x - width;
+        float edge = 1. - smoothstep(-aa, aa, d);
+        float lip = 1. - smoothstep(-aa, aa, d - .015 * bevel);
+        float shoulder = exp(-p.x * 20.) * (1. - smoothstep(.48,.88,p.y));
+        float end = 1. - smoothstep(tip - .11, tip, p.y);
+
+        // Two pairs of hot chips shear away from the ends of the seam.
+        float y = p.y - .50 - .27 * run;
+        float shape = clamp(1. - abs(y - .27) / .27, 0., 1.);
+        float cut = abs(p.x - (.044 + .41 * y + .1 * run));
+        float chip = (1. - smoothstep(.012 * shape, .012 * shape + aa, cut))
+                   * smoothstep(0., .4, shape);
+        float alpha = (lip * end + .65 * shoulder) * hot + chip * flash;
         if (alpha < .003) discard;
-        vec3 color = mix(vec3(1.,.55,.01), vec3(1.,1.,.96), min(1., core + jet * .93 + cue * .82));
-        gl_FragColor = vec4(color, min(1., alpha));
+        vec3 col = mix(vec3(1., .61, .072), vec3(1., 1., .963), (edge + chip * .87) * flash);
+        gl_FragColor = vec4(col, min(1., alpha));
       }
     `,
     transparent: true, depthTest: false, depthWrite: false,
@@ -589,28 +574,19 @@ function contactLight(scene, geometry) {
   mesh.visible = false;
   scene.add(mesh);
   let fresh = false;
-  function start(x, y, width, lead = 0) {
-    // A second approaching pair must not erase the previous contact.
-    if (lead && mesh.visible && mat.uniforms.uAge.value >= 0) return;
-    fresh = lead === 0;
+  function start(x, y, width) {
+    fresh = true;
     mesh.position.set(x, y, 164);
-    mesh.scale.set(width * 3.86, width * 1.54, 1);
-    mat.uniforms.uAge.value = -lead;
+    mesh.scale.set(width * .86, width * 2.54, 1);
+    mat.uniforms.uAge.value = 0;
     mesh.visible = true;
   }
-  function update(dt) {
+  function update(rdt) {
     if (!mesh.visible) return false;
-    if (mat.uniforms.uAge.value < 0) {
-      // The silk pass sets each approaching sample from the exact
-      // remaining travel time. Only pairImpact starts a white flash.
-      mesh.visible = false;
-      return false;
-    }
-    // Trigger happens inside the simulation step. Display t = 0 once
-    // before advancing, even when a 30 Hz frame straddles the impact.
-    if (!fresh) mat.uniforms.uAge.value += dt;
+    // The first frame always displays the sharpest sample, even at 30 Hz.
+    if (!fresh) mat.uniforms.uAge.value += rdt;
     fresh = false;
-    mesh.visible = mat.uniforms.uAge.value < .115;
+    mesh.visible = mat.uniforms.uAge.value < .054;
     return mesh.visible;
   }
   return { start, update, clear: () => { mesh.visible = false; } };
@@ -668,14 +644,14 @@ function paintComboBadge(canvas, combo) {
   g.fillText(label, cx, y, available);
 }
 
-// Reuse short, curved strips instead of dropping a chain of dots along
-// the path. The narrow ivory core and warm falloff stay smooth at any FPS.
-function silkPool(scene, contact) {
+// A single flat blade sits behind each tile. Only the most recent travel
+// contributes, so even a hard change of direction cannot fold a ribbon.
+function silkPool(scene, geometry) {
   const slots = [];
-  function makeStrip() {
-    const geo = new THREE.PlaneGeometry(1, 1, 48, 1);
+  const head = new THREE.Vector2(), tail = new THREE.Vector2();
+  function makeBlade() {
     const material = new THREE.ShaderMaterial({
-      uniforms: { uHead: { value: 0 }, uFade: { value: 0 } },
+      uniforms: { intensity: { value: 0 } },
       vertexShader: `
         varying vec2 vUv;
         void main() {
@@ -685,78 +661,96 @@ function silkPool(scene, contact) {
       `,
       fragmentShader: `
         varying vec2 vUv;
-        uniform float uHead;
-        uniform float uFade;
+        uniform float intensity;
         void main() {
-          float x = vUv.x;
-          float taper = smoothstep(0., 0.13, x) * smoothstep(0., 0.09, uHead - x);
-          float v = 2. * vUv.y - 1.;
+          float t = vUv.x;
+          float v = vUv.y * 2. - 1.;
+          float aa = max(.012, fwidth(v) * .63);
           float y = abs(v);
-          float core = 1. - smoothstep(0.035, 0.11, y / max(0.01, taper));
-          float halo = exp(-5. * y) * 0.84;
-          vec3 color = mix(vec3(1., .61, .035), vec3(1., .995, .82), core);
-          float thread = abs(v - .38 * sin(x * 9. - uHead * 5.));
-          float silk = .51 * (1. - smoothstep(.012, .085, thread));
-          float tip = 1. - smoothstep(.01, .21, abs(uHead - x));
-          color = mix(color, vec3(1., .94, .42), silk);
-          gl_FragColor = vec4(color, min(1., halo + core + silk + tip * halo) * taper * uFade);
+          float bevel = y - .228 * t;
+          float edge = 1. - smoothstep(-aa, aa, bevel);
+          float white = 1. - smoothstep(-aa, aa, y - .089 * t);
+          float gold = exp(-abs(bevel) * 8.) * t;
+          // Two staggered glints on the chased metal, cut to sharp tips.
+          float start = v < 0. ? .42 : .23;
+          float facet = abs(y - (v < 0. ? .76 : .55));
+          float chip = (1. - smoothstep(-aa, aa, facet - .068 * (t - start)))
+                     * smoothstep(start, start + .12, t);
+          float a = (edge + gold * .67 + chip * .92) * smoothstep(0., .18, t);
+          if (a < .003) discard;
+          vec3 col = mix(vec3(1., .61, .07), vec3(1., 1., .95), white + .64 * chip);
+          gl_FragColor = vec4(col, min(1., a) * intensity);
         }
       `,
       transparent: true, depthWrite: false,
-      side: THREE.DoubleSide,
     });
-    material.forceSinglePass = true;
-    const mesh = new THREE.Mesh(geo, material);
+    const mesh = new THREE.Mesh(geometry, material);
     mesh.renderOrder = 22;
     mesh.frustumCulled = false;
+    mesh.visible = false;
     scene.add(mesh);
-    const slot = { mesh, phase: material.uniforms, elapsed: 0, duration: 0 };
+    const slot = { mesh, intensity: material.uniforms.intensity, curve: null };
     slots.push(slot);
     return slot;
   }
 
   function start(curve, vp, duration, target, firstElapsed) {
-    const slot = slots.find(s => !s.mesh.visible) || (slots.length < 12 ? makeStrip() : slots[0]);
-    const { position, uv } = slot.mesh.geometry.attributes;
-    const p = new THREE.Vector2(), tangent = new THREE.Vector2();
-    const halfWidth = clamp(vp.height * .009, 6, 12);
-    for (let i = 0; i < position.count; i++) {
-      const f = uv.getX(i);
-      curve.getPoint(f, p);
-      curve.getTangent(f, tangent);
-      const d = halfWidth * (uv.getY(i) * 2 - 1);
-      position.setXYZ(i, p.x - d * tangent.y, vp.height - p.y - d * tangent.x, -50);
-    }
-    position.needsUpdate = true;
-    slot.mesh.visible = true;
+    const slot = slots.find(s => !s.curve) || (slots.length < 12 ? makeBlade() : slots[0]);
+    slot.curve = curve;
+    slot.width = curve.width || target?.width || vp.width * .18;
     slot.elapsed = 0;
     slot.duration = duration;
     slot.firstElapsed = firstElapsed;
-    slot.target = target;
   }
 
   function update(rdt, vp) {
     let active = false;
     for (const s of slots) {
-      if (!s.mesh.visible) continue;
-      // A staggered flight may have started partway through this frame.
-      // The caller already knows exactly how much of it was travelled.
-      s.elapsed += s.firstElapsed ?? rdt;
+      const { mesh, curve, duration, width } = s;
+      if (!curve) continue;
+      // Match the tile's partial first frame and its exact contact sample.
+      const elapsed = s.elapsed + (s.firstElapsed ?? rdt);
       s.firstElapsed = null;
-      const k = Math.min(1, s.elapsed / s.duration);
-      const lead = s.duration - s.elapsed;
-      if (s.target && lead > 0 && lead <= .064) {
-        contact.start(s.target.x, vp.height - s.target.y, s.target.width, lead);
+      s.elapsed = s.elapsed < duration ? Math.min(duration, elapsed) : elapsed;
+      const fade = 1 - Math.max(0, s.elapsed - duration) / .048;
+      mesh.visible = false;
+      if (fade <= 0) {
+        s.curve = null;
+        continue;
       }
-      const fade = clamp((-lead - .022) / .084, 0, 1);
-      s.phase.uHead.value = pairProgress(k);
-      s.phase.uFade.value = (1 - fade) * (1 - fade);
-      if (fade >= 1) s.mesh.visible = false;
-      else active = true;
+      active = true;
+      const k = Math.min(1, s.elapsed / duration);
+      // Use a fixed 22 ms shutter independent of FPS. Never look back
+      // through the turn from the diagonal lift into the horizontal strike.
+      const strike = k >= curve.strikeStart;
+      const back = Math.max(strike ? curve.strikeStart : 0, k - .022 / duration);
+      const span = (k - back) * duration;
+      if (span < .001) continue;
+      curve.getPoint(k, head);
+      curve.getPoint(back, tail);
+      const dx = head.x - tail.x, dy = tail.y - head.y;
+      const dist = Math.hypot(dx, dy);
+      const speed = dist / (width * span);
+      if (speed <= 1.8) continue;
+      const force = clamp((speed - 1.8) / 11, 0, 1) * Math.min(1, span / .013);
+      const reach = Math.min(strike ? 1.06 : .72, speed * (strike ? .046 : .031));
+      const length = width * (.31 + reach * fade);
+      const center = (length * .5 + width * .31) / dist;
+      mesh.position.set(head.x - center * dx, vp.height - head.y - center * dy, -50);
+      mesh.rotation.z = Math.atan2(dy, dx);
+      mesh.scale.set(length, width * (.18 + .22 * force), 1);
+      s.intensity.value = force * (strike ? 1 : .57) * fade;
+      mesh.visible = true;
     }
     return active;
   }
-  return { start, update, clear: () => slots.forEach(s => { s.mesh.visible = false; }) };
+  function clear() {
+    for (const s of slots) {
+      s.curve = null;
+      s.mesh.visible = false;
+    }
+  }
+  return { start, update, clear };
 }
 
 // Overlay WebGL VFX (runs in fullscreen ortho scene: coordinates are canvas-local CSS pixels!)
@@ -819,7 +813,7 @@ export function createOverlayVfx(scene) {
     return { cv, tex: stTex, mat, mesh, busy: false, combo: 0 };
   }
   const stamp = makeStamp();
-  const silk = silkPool(scene, contact);
+  const silk = silkPool(scene, quadGeo);
 
   // Flying golden score orbs (Bezier curves from pair impact → top-left score plaque!)
   const orbs = [];
@@ -930,100 +924,75 @@ export function createOverlayVfx(scene) {
     }
   }
 
-  function pairImpact(x, y, width, combo, bonus, vp, isFinal = false) {
+  function pairImpact(x, y, width, combo, bonus, vp, isFinal, fractureDelay) {
     const { ox, oy } = toOrtho(x, y, vp);
     const tier = clamp(combo, 1, 8);
-    const strength = (bonus ? 0.8 : 1) * (1 + (tier - 1) * 0.035);
-
     contact.start(ox, oy, width);
     impactFrame = true;
-    sparkle(ox, oy, width * .57, .105);
-    // A narrow leading wave, then an echo while the porcelain recedes.
-    rings.spawn({
-      x: ox, y: oy, z: 0, color: GOLD,
-      r0: width * 1.10, r1: width * 2.09,
-      life: .144, width: .042, fill: 0, sy: .58, alpha: 1, bright: 1.22,
-    });
-    rings.spawn({
-      x: ox, y: oy, color: tier >= 5 ? MINT : GOLD_HOT, bright: 1,
-      r0: width * .88, r1: width * 1.90, life: .18,
-      delay: .046, width: .018, sy: .59, alpha: tier >= 3 ? .64 : .50,
-    });
 
-    // Short outward needles start beyond the lifted faces. No long rays
-    // across the rest of the board, even at the highest combo.
-    for (let i = 0; i < 10; i++) {
-      const a = (i + .5) * TAU / 10;
-      const dx = Math.cos(a), dy = Math.sin(a) * .61;
-      padd.emit({
-        px: ox + dx * width * 1.12, py: oy + dy * width * 1.12,
-        vx: dx * width * 8.6, vy: dy * width * 8.6,
-        c0: WHITE, c1: GOLD, s0: width * .176, s1: width * .074,
-        tile: TILE.streak, stretch: .007, life: .105, drag: 9, alpha: .98, fadeIn: .024,
-      });
+    // Compression ejects two small fans from the joint. Keep the upper
+    // fan clear of the multiplier and the middles of both faces clear
+    // for the fracture lines. Speeds are measured in tile widths/sec.
+    const hasLabel = combo >= 2 && !bonus;
+    for (const end of [-1, 1]) {
+      const lift = end > 0 && hasLabel ? .56 : 1;
+      for (const side of [-1, 1]) {
+        const vx = side * rand(2.7, 5.4);
+        const vy = end * lift * rand(7.1, 10.4);
+        palpha.emit({
+          px: ox + side * width * .024, py: oy + end * width * .60,
+          vx: width * vx, vy: width * vy,
+          tile: TILE.streak, stretch: .39 / width, c0: WHITE, c1: GOLD,
+          s0: width * .15, s1: width * .045,
+          life: .079, drag: 6, fadeIn: .015,
+        });
+        flakes.spawn({
+          x: ox + side * width * .02, y: oy + end * width * .61, z: 150,
+          vx: width * vx * .79, vy: width * vy * .74, vz: rand(-36, 36),
+          size: width * rand(.054, .084), color: side === end ? WHITE : GOLD,
+          life: rand(.13, .173), grav: width * 22, drag: 4.5,
+        });
+
+        // The corners flick out along the impact axis as the shell breaks.
+        const x = ox + side * width * .97, y = oy + end * width * .56;
+        const out = side * width * rand(6.9, 9.2);
+        palpha.emit({
+          px: x, py: y,
+          vx: out, vy: end * width * rand(.8, 2.4),
+          tile: TILE.streak, stretch: .48 / width, c0: GOLD_HOT, c1: GOLD_DEEP,
+          s0: width * .108, s1: width * .03,
+          delay: fractureDelay - .005, life: .083, drag: 5, fadeIn: .018,
+        });
+        flakes.spawn({
+          x, y, z: 150, vx: out * .86, vy: end * width * rand(1.2, 3.3),
+          size: width * rand(.048, .09), color: end === side ? GOLD_HOT : JADE_BRIGHT,
+          life: rand(.133, .19), grav: width * 18, drag: 5,
+        });
+        // Small bright flecks outrun the heavier pieces. Stagger their
+        // release so they catch the light as the porcelain turns over.
+        for (let i = 0; i < 2; i++) {
+          const size = width * (i ? .105 : .21);
+          palpha.emit({
+            px: ox + side * width * rand(.32,.76), py: oy + end * width * .44,
+            vx: side * width * rand(6.1,12), vy: end * lift * width * rand(6.3,10.2),
+            tile: i ? TILE.diamond : TILE.flare, c0: WHITE, c1: GOLD,
+            s0: size, s1: size * .32, rot: .18 * side, spin: side * (i ? 17 : 4),
+            delay: fractureDelay + i * .022, life: rand(.119,.178),
+            grav: width * 25, drag: 6, fadeIn: .12,
+          });
+        }
+        if (tier >= 4 || bonus || isFinal) {
+          palpha.emit({
+            px: x, py: y, vx: out * .69, vy: end * width * rand(2.7, 4.6),
+            tile: TILE.diamond, c0: WHITE, c1: tier >= 6 ? MINT : GOLD,
+            s0: width * .093, s1: 1, spin: side * 12,
+            delay: fractureDelay, life: .116, grav: width * 21, drag: 4, fadeIn: .02,
+          });
+        }
+      }
     }
 
-    // Particles start on a projected ellipse rather than over the artwork.
-    const sparkCount = Math.round(15 * strength);
-    for (let i = 0; i < sparkCount; i++) {
-      const ang = (i + rand(-0.25, 0.25)) * TAU / sparkCount;
-      const dx = Math.cos(ang), dy = Math.sin(ang) * 0.65;
-      const radius = width * rand(.78, 1.08);
-      const spd = width * rand(4.2, 9.1);
-      const star = i % 2 === 0;
-      const delay = i % 4 === 0 ? .061 : 0;
-      const px = ox + dx * radius, py = oy + dy * radius;
-      palpha.emit({
-        px, py, pz: 145,
-        vx: dx * spd, vy: dy * spd + width * 0.38,
-        c0: star ? GOLD_HOT : GOLD, c1: GOLD_DEEP, bright: 1.15,
-        s0: width * (star ? .225 : .094), s1: 1.5,
-        life: rand(.104, .189), grav: width * 9.2, drag: 5.1,
-        tile: star ? TILE.flare : TILE.diamond, rot: 0, spin: star ? 0.65 : 4.0,
-        delay, fadeIn: .055,
-      });
-      if (star) padd.emit({
-        px, py, pz: 144, vx: dx * spd, vy: dy * spd + width * 0.38,
-        c0: GOLD, c1: GOLD_HOT, life: .114, delay, grav: width * 9.2, drag: 5.1,
-        s0: width * 0.31, s1: width * 0.08, tile: TILE.glow, alpha: 0.55,
-      });
-    }
-
-    const flakeCount = Math.round(17 * strength + (isFinal ? 8 : 0));
-    for (let i = 0; i < flakeCount; i++) {
-      const ang = (i + rand(0.05, 0.95)) * TAU / flakeCount;
-      const dx = Math.cos(ang), dy = Math.sin(ang) * 0.65;
-      const spd = width * rand(6.8, 12.8);
-      const radius = width * (Math.abs(dx) < .34 ? .26 : .86);
-      flakes.spawn({
-        x: ox + dx * radius, y: oy + dy * radius,
-        z: 150,
-        vx: dx * spd, vy: dy * spd + width * 1.03, vz: rand(-40, 40),
-        size: rand(width * .082, width * .16),
-        color: i % (tier >= 3 ? 3 : 4) === 0 ? MINT : i % 2 === 0 ? GOLD : GOLD_HOT,
-        life: rand(.164, .272), grav: width * 22, drag: 6.5,
-      });
-    }
-
-    // Brief five-petal accents follow the first splinters.
-    // Flower bonuses and extended streaks get a fuller, jade-tinted spray.
-    const flowerCount = bonus || isFinal || tier >= 8 ? 6 : tier >= 5 ? 4 : tier >= 2 ? 2 : 0;
-    for (let i = 0; i < flowerCount; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const level = Math.floor(i / 2);
-      const size = width * rand(.156,.205);
-      palpha.emit({
-        px: ox + side * width * (.82 + level * .13),
-        py: oy + width * (.21 - level * .27), pz: 141,
-        vx: side * width * rand(3.8,5.1), vy: width * (2.86 - level * 1.42),
-        c0: level === 1 ? MINT : GOLD_HOT, c1: level === 1 ? JADE : GOLD,
-        s0: size, s1: size * .12, life: .21 + level * .022, delay: .066 + level * .011,
-        fadeIn: .062, grav: width * 16, drag: 3.8, tile: TILE.plum,
-        spin: side * 8.2, alpha: .93,
-      });
-    }
-
-    if (combo >= 2 && !bonus) {
+    if (hasLabel) {
       // The newest multiplier replaces the previous one on rapid pairs.
       const st = stamp;
       st.busy = true;
@@ -1034,7 +1003,7 @@ export function createOverlayVfx(scene) {
       st.baseW = Math.min(vp.width * .48, width * (combo < 10 ? 1.78 : 1.97));
       st.baseH = st.baseW * st.cv.height / st.cv.width;
       st.x = clamp(ox, st.baseW * .56, vp.width - st.baseW * .56);
-      st.y = oy + width * 1.093;
+      st.floor = oy + width * .85;
       st.mesh.visible = false;
     }
 
@@ -1141,8 +1110,11 @@ export function createOverlayVfx(scene) {
       return false;
     }
     const rackBottom = well ? well.y + (well.boxH || well.width * 1.31) * .5 : 0;
-    const limit = vp.height - rackBottom - st.baseH * .61 - 3;
-    const y = Math.min(limit, st.y + st.baseH * .11 * ease.outCubic(k));
+    // Reserve room above the recoiling edge even at the largest pop.
+    const ceiling = vp.height - rackBottom - 3;
+    const fit = clamp((ceiling - st.floor) / (st.baseH * 1.1), .65, 1);
+    const h = st.baseH * fit, w = st.baseW * fit;
+    const y = Math.min(ceiling - h * .55, st.floor + h * (.57 + .11 * ease.outCubic(k)));
     if (!st.mesh.visible) {
       // Rasterize on the accent beat, keeping the collision frame light.
       if (st.combo !== st.pending) {
@@ -1154,10 +1126,10 @@ export function createOverlayVfx(scene) {
       if (st.combo >= 3) {
         for (const sign of [-1,1]) {
           padd.emit({
-            px: st.x + sign * st.baseW * .456, py: y + st.baseH * .31,
-            vx: sign * st.baseW * .17, vy: st.baseH * .54, pz: 177,
+            px: st.x + sign * w * .456, py: y + h * .31,
+            vx: sign * w * .17, vy: h * .54, pz: 177,
             tile: TILE.flare, spin: sign * .9, rot: 0, c0: WHITE, c1: GOLD,
-            s0: st.baseH * .33, s1: st.baseH * .13, delay: sign < 0 ? .016 : .053,
+            s0: h * .33, s1: h * .13, delay: sign < 0 ? .016 : .053,
             life: .137, fadeIn: .07,
           });
         }
@@ -1165,7 +1137,7 @@ export function createOverlayVfx(scene) {
     }
     const pop = 1 + .1 * (1 - Math.min(1, k * 4)) ** 2;
     st.mesh.position.set(st.x, y, 165);
-    st.mesh.scale.set(st.baseW * pop, st.baseH * pop, 1);
+    st.mesh.scale.set(w * pop, h * pop, 1);
     st.mat.opacity = Math.min(1, (1 - k) / .22);
     return true;
   }
@@ -1212,14 +1184,16 @@ export function createOverlayVfx(scene) {
     // Keep the first impact sample just beyond the particles' fade-in.
     // A long frame must not consume the burst before it is presented.
     const burstDt = impactFrame ? Math.min(dt, .012) : dt;
+    // Chips keep travelling while the two cracked faces hold still.
+    const chipDt = impactFrame ? Math.min(rdt, .006) : rdt;
     impactFrame = false;
     if (updateStamp(rdt, vp, slotAnchors?.[0])) active = true;
     if (padd.update(burstDt)) active = true;
-    if (palpha.update(burstDt)) active = true;
+    if (palpha.update(chipDt)) active = true;
     if (rings.update(burstDt)) active = true;
-    if (flakes.update(burstDt)) active = true;
+    if (flakes.update(chipDt)) active = true;
 
-    if (contact.update(dt)) active = true;
+    if (contact.update(rdt)) active = true;
     if (silk.update(rdt, vp)) active = true;
 
     if (slotAnchors && vp) {

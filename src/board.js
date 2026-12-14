@@ -37,7 +37,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   let resonantBoardIds = new Set(), blockerIds = new Map();
   let queued = false, resting = true, isVisible = true, lastNow = performance.now();
   let shuffleStart = -10, shakeBad = { id: null, time: -10 };
-  const ripples = [];
+  const impacts = [];
 
   function isReduced() {
     return prefersReducedMotion();
@@ -87,9 +87,9 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     const gTime = clock.fx.time;
     const rTime = clock.fx.rtime;
 
-    for (let i = ripples.length - 1; i >= 0; i--) {
-      ripples[i].t += dt;
-      if (ripples[i].t > .315) ripples.splice(i, 1);
+    for (let i = impacts.length - 1; i >= 0; i--) {
+      impacts[i].t += rdt;
+      if (impacts[i].t > .125) impacts.splice(i, 1);
       else animate = true;
     }
 
@@ -166,19 +166,18 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
           node.preShuffle = null;
         }
 
-        // 3. Radial board shockwave ripple from pair impacts
-        for (const rp of ripples) {
-          const dist = Math.hypot(base.x - rp.x, base.z - rp.z);
-          const waveRadius = rp.t * 20;
-          const delta = dist - waveRadius;
-          if (Math.abs(delta) < 1.85) {
-            const env = Math.exp(-delta * delta * 0.9) * Math.max(0, 1 - rp.t / 0.52) * rp.power;
-            const dip = Math.sin(delta * 2.4) * env;
-            object.position.y += dip * .046;
-            const inv = 1 / Math.max(0.35, dist);
-            object.rotation.z -= (base.x - rp.x) * inv * env * 0.08;
-            object.rotation.x += (base.z - rp.z) * inv * env * 0.08;
-          }
+        // A short jolt through the neighbouring stack. The outer rows
+        // stay firm rather than rolling up and down in a travelling wave.
+        for (const hit of impacts) {
+          const dx = base.x - hit.x, dz = base.z - hit.z;
+          const radius = Math.hypot(dx, dz);
+          const phase = (hit.t - radius * .009) / .092;
+          if (radius >= 3.3 || phase < 0 || phase > 1) continue;
+          const impulse = (1 - radius / 3.3) * hit.power * Math.sin(Math.PI * phase) * (1 - phase);
+          object.position.x += dx * .057 * impulse;
+          object.position.z += dz * .024 * impulse;
+          object.rotation.z -= dx * .082 * impulse;
+          object.rotation.x += dz * .041 * impulse;
         }
 
         // 4. Freshly unlocked tile breathing hop & jade shimmer sweep
@@ -397,7 +396,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     flights.clear();
     boardVfx.clear();
     clock.clear();
-    ripples.length = 0;
+    impacts.length = 0;
     blockerIds.clear();
     prevLegal.clear();
     resonantBoardIds.clear();
@@ -588,19 +587,14 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     return ray.ray.intersectPlane(unprojPlane, pt) ? pt : target.clone();
   }
 
-  function boardImpact(screenX, screenY, combo = 1, isFinal = false) {
+  function boardImpact(screenX, screenY, combo, isFinal, fractureDelay) {
     if (isReduced()) return;
     const worldPt = screenToWorld(screenX, screenY);
     boardVfx.impactAt(worldPt, combo);
-    ripples.push({ x: worldPt.x, z: worldPt.z, t: 0, power: clamp(0.75 + combo * 0.16, 0.85, 2.1) });
-    clock.shake(clamp(.348 + (combo - 1) * .032 + (isFinal ? .14 : 0), .34, .535));
-    if (isFinal) {
-      clock.hitstop(.043);
-      clock.zoom(.047);
-    } else {
-      clock.hitstop(combo >= 3 ? .036 : .028);
-      if (combo >= 3) clock.zoom(clamp(0.018 + (combo - 3) * 0.008, 0.018, 0.055));
-    }
+    impacts.push({ x: worldPt.x, z: worldPt.z, t: 0, power: clamp(0.75 + combo * 0.16, 0.85, 2.1) });
+    clock.shake(isFinal ? .38 : .23);
+    clock.hitstop(fractureDelay);
+    if (isFinal || combo >= 3) clock.zoom(isFinal ? .027 : .014);
     request();
   }
 
@@ -776,7 +770,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
       flights.clear();
       boardVfx.clear();
       clock.clear();
-      ripples.length = 0;
+      impacts.length = 0;
       blockerIds.clear();
       request();
     },

@@ -1,5 +1,6 @@
 // Pure WebGL feedback coordinator — ZERO DOM elements, ZERO CSS animations!
-import { pairTiming, rackDuration } from './jade-flight.js';
+import { rackDuration } from './jade-flight.js';
+import { planPair } from './jade-pair.js';
 import { clamp, haptic } from './jade-clock.js';
 import { prefersReducedMotion } from './platform.js';
 
@@ -28,8 +29,6 @@ export function jadeFeedback(sound) {
 
     if (pairs.length) {
       const field = stage.ui.getLayout().field;
-      // Keep the join near the two selected pieces, clear of the rails.
-      const width = Math.min(field.width * 0.205, field.height * 0.15);
       let finishMs = 0;
       for (const [index, event] of pairs.entries()) {
         const left = origin(event.firstTile);
@@ -39,14 +38,7 @@ export function jadeFeedback(sound) {
         const delay = animate ? index * 165 : 0;
         const combo = event.comboCount;
         const isFinal = isWin && index === pairs.length - 1;
-        const p = left && right ? {
-          x: clamp((left.x + right.x) * .5, field.left + width * 1.33, field.left + field.width - width * 1.33),
-          y: clamp((left.y + right.y) * .5 + (index ? width * 1.45 : 0),
-            field.top + width * 1.62, field.top + field.height - width * 1.12),
-          width: index ? width * 0.86 : width,
-        } : null;
-
-        const timing = p && pairTiming(left, right, p);
+        const p = left && right ? planPair(left, right, field, index, combo, isFinal) : null;
         if (!index) {
           if (animate && p) sound.play('lift', { x: right.x });
           haptic('light');
@@ -56,23 +48,24 @@ export function jadeFeedback(sound) {
         if (credit) stage.ui.holdScore(result.state.score);
         const fireImpact = () => {
           if (credit) stage.ui.creditScore(result.state.score);
-          sound.playPairImpact({ x: p?.x, combo, bonus: index > 0, isFinal });
+          const fractureDelay = p ? p.hold / 1000 : .034;
+          sound.playPairImpact({ x: p?.x, combo, bonus: index > 0, isFinal, fractureDelay });
           haptic(isFinal || combo >= 4 ? 'heavy' : 'medium');
           if (animate && p) {
             const curVp = stage.viewport();
-            stage.vfx.pairImpact(p.x, p.y, p.width, combo, index > 0, curVp, isFinal);
-            stage.boardImpact(p.x, p.y, combo, isFinal);
+            stage.vfx.pairImpact(p.x, p.y, p.width, combo, index > 0, curVp, isFinal, fractureDelay);
+            stage.boardImpact(p.x, p.y, combo, isFinal, fractureDelay);
             // Release the score motes after contact, keeping the seam flash clear.
             const dst = stage.ui.scoreTarget();
             const orbCount = clamp(combo, 1, 4);
-            stage.clock.after(.114, () => {
+            stage.clock.after(.143, () => {
               stage.vfx.spawnScoreOrbs(p.x, p.y, dst.x, dst.y, curVp, orbCount, () => stage.ui.pulseScore());
-            });
+            }, true);
             if (savedFromDanger && index === 0) {
               stage.vfx.reliefPulse(stage.ui.allSlots(), curVp);
             }
             if (isFinal) {
-              stage.clock.after(.105, () => stage.vfx.victoryFountain(stage.viewport()), true);
+              stage.clock.after(.192, () => stage.vfx.victoryFountain(stage.viewport()), true);
             }
           } else {
             stage.ui.pulseScore();
@@ -82,10 +75,10 @@ export function jadeFeedback(sound) {
         if (animate && p) {
           const side = left.x <= right.x ? -1 : 1;
           stage.fly(event.firstTile.id, face(event.firstTile), left, p, 'pair', side, delay, {
-            timing, onImpact: fireImpact,
+            onImpact: fireImpact,
           });
-          stage.fly(event.secondTile.id, face(event.secondTile), right, p, 'pair', -side, delay, { timing });
-          finishMs = Math.max(finishMs, delay + timing.duration);
+          stage.fly(event.secondTile.id, face(event.secondTile), right, p, 'pair', -side, delay);
+          finishMs = Math.max(finishMs, delay + p.duration);
         } else {
           fireImpact();
         }

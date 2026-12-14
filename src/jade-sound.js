@@ -3,11 +3,11 @@
 const takes = {
   touch: ['touch-a', 'touch-b'], lift: ['lift', 'lift-b'],
   rack: ['rack-a', 'rack-b'], pair: ['pair-a', 'pair-b', 'pair-c', 'pair-d'],
-  ring: ['ring'], shuffle: ['shuffle'], win: ['win'],
+  crack: ['crack-a', 'crack-b'], ring: ['ring'], shuffle: ['shuffle'], win: ['win'],
 };
-const level = { touch: .40, lift: .34, rack: .51, pair: .96, ring: .15, shuffle: .46, win: .30 };
-const priority = { touch: 0, lift: 1, rack: 2, pair: 3, ring: 1, shuffle: 1, win: 4 };
-const polyphony = { ring: 3, shuffle: 1, win: 1 };
+const level = { touch: .40, lift: .34, rack: .51, pair: .96, crack: .47, ring: .15, shuffle: .46, win: .30 };
+const priority = { touch: 0, lift: 1, rack: 2, pair: 3, crack: 2, ring: 1, shuffle: 1, win: 4 };
+const polyphony = { crack: 2, ring: 3, shuffle: 1, win: 1 };
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // Some MP3 decoders compensate for encoder padding and some don't.
@@ -137,7 +137,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     return true;
   }
 
-  async function play(cue, { x, gain = 1, pitch = 1, jitter = .016, delay = 0 } = {}) {
+  async function play(cue, { x, gain = 1, pitch = 1, jitter = .016, delay = 0, at } = {}) {
     if (!audible()) return;
     // A quick release belongs to the touch-down. Give a held tile its
     // own light release, then leave the approach to the collision silent.
@@ -149,11 +149,11 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     lastTake.set(cue, (i + 1) % group.length);
     const name = group[i];
     const stamp = generation;
-    const now = context.currentTime;
+    const now = at ?? context.currentTime;
     // A locked mobile device may still report time zero at the first
     // landing. Preserve a gap on the audio timeline even in that case.
     if (cue === 'touch' && now < .035 && !firstImpactAt) firstImpactAt = now + .125;
-    const impact = cue === 'rack' || cue === 'pair' || cue === 'ring';
+    const impact = cue === 'rack' || cue === 'pair' || cue === 'crack' || cue === 'ring';
     const when = (impact ? Math.max(now, firstImpactAt) : now) + delay;
     let take = buffers.get(name);
     if (take?.then) {
@@ -199,7 +199,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     catch { voices.delete(voice); }
   }
 
-  function playPairImpact({ x, combo = 1, bonus = false, isFinal = false } = {}) {
+  function playPairImpact({ x, combo = 1, bonus = false, isFinal = false, fractureDelay = .034 } = {}) {
     if (!audible()) return;
     const t = context.currentTime;
     const rapid = t - (lastStart.get('pair') ?? -Infinity) < .085;
@@ -207,11 +207,17 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     const tier = clamp(combo - 1, 0, 8);
     const gain = (bonus ? .86 : 1) * (rapid ? .72 : 1);
     const pitch = (bonus ? 1.045 : 1) + tier * .009;
-    play('pair', { x, gain, pitch });
+    // Keep the hard contact in front. The two short porcelain takes include
+    // their own falling chips, with no separate source per visual fragment.
+    play('pair', { x, gain, pitch, at: t });
+    play('crack', {
+      x, at: t, delay: fractureDelay, pitch: 1 + tier * .004, jitter: .048,
+      gain: gain * (rapid ? .55 : bonus ? .69 : 1),
+    });
     if (!rapid && !bonus && (combo >= 2 || isFinal)) {
       // An ascending glass accent follows the stamp, away from the clack.
       const note = isFinal ? 1.33 : [.67, .75, .84, 1, 1.12, 1.34][Math.min(5, tier - 1)];
-      play('ring', { x, delay: .072, pitch: note, gain: .225 + tier * .024, jitter: .002 });
+      play('ring', { x, at: t, delay: .095, pitch: note, gain: .15 + tier * .013, jitter: .002 });
     }
   }
 

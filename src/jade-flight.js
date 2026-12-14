@@ -1,17 +1,12 @@
 import * as THREE from 'three';
 import { frontCamera, jadeBatch, projectedTileRatio, tileSize } from './jade-model.js';
-import { clamp, lerp, ease, pairProgress } from './jade-clock.js';
+import { clamp, lerp, ease } from './jade-clock.js';
+import { pairPath, pairPose } from './jade-pair.js';
+import { fractureGeometry } from './jade-fracture.js';
 import { createOverlayVfx } from './jade-vfx.js';
 import { createJadeUI } from './jade-ui.js';
 
-// Milliseconds. Measure travel in tile widths to keep the cadence across
-// viewport sizes. Both halves use the same beat, set by the longer trip.
 const travel = (from, to) => Math.hypot(from.x - to.x, from.y - to.y) / to.width;
-export function pairTiming(a, b, to) {
-  const distance = Math.max(travel(a, to), travel(b, to));
-  const contact = Math.round(195 + 30 * clamp((distance - 1) / 4, 0, 1));
-  return { contact, duration: contact + 228 };
-}
 export function rackDuration(from, to) {
   return Math.round(175 + 60 * clamp((travel(from, to) - 1) / 8, 0, 1));
 }
@@ -48,23 +43,6 @@ function makeShadows() {
   return mesh;
 }
 
-// One shared curve drives both the real tile and the fine after-image.
-// Start towards the join immediately. The last segment drives the edges together.
-function pairPath(from, to, side, field) {
-  const x = to.x + side * to.width * .503;
-  const lift = to.width * .26;
-  const dy = to.y - from.y;
-  // Leave room for the outside corners as the tile banks into the join.
-  const margin = to.width * .56;
-  const inside = x => clamp(x, field.left + margin, field.left + field.width - margin);
-  return new THREE.CubicBezierCurve(
-    new THREE.Vector2(from.x, from.y),
-    new THREE.Vector2(inside(lerp(from.x, x, .43) + side * to.width * .48), from.y + dy * .64 - lift),
-    new THREE.Vector2(inside(x + side * to.width * .82), to.y),
-    new THREE.Vector2(x, to.y)
-  );
-}
-
 export function tileFlights(atlas) {
   const scene = new THREE.Scene();
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 3000);
@@ -78,9 +56,13 @@ export function tileFlights(atlas) {
   batch.mesh.renderOrder = 20;
   scene.add(batch.mesh);
 
+  // One shared pre-cut solid. Each instance is a whole broken tile,
+  // including the tessellated cut faces, with its own atlas coordinates.
+  const pieces = jadeBatch(capacity, atlas, fractureGeometry(batch.mesh.geometry));
+  pieces.mesh.renderOrder = 20;
+  scene.add(pieces.mesh);
   const vfx = createOverlayVfx(scene);
-  // A pool of reflected green shadow under the meeting point separates
-  // the gold filaments from the bright ivory of the remaining stack.
+  // Local contrast keeps airborne porcelain readable over the stack.
   const shade = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, depthTest: true,
     uniforms: { weight: { value: 0 } },
@@ -124,48 +106,10 @@ export function tileFlights(atlas) {
     }
     const t = clamp(elapsed / duration, 0, 1);
 
-    if (mode === 'pair') {
-      if (elapsed < flight.contact) {
-        const k = elapsed / flight.contact;
-        const progress = pairProgress(k);
-        const arc = Math.sin(Math.PI * k);
-        const center = flight.path.getPoint(progress);
-        // The matching tap can intercept a tile still travelling to the rack.
-        const carry = 1 - ease.outCubic(Math.min(1, k * 2));
-        return {
-          x: center.x,
-          y: center.y,
-          altitude: arc,
-          width: lerp(from.width, to.width, ease.outCubic(k)) * (1 + arc * 0.097),
-          tilt: (from.tilt || 0) * carry + .096 * arc,
-          roll: (from.roll || 0) * carry - side * (.034 * k + .11 * arc),
-          twist: (from.twist || 0) * carry + side * arc * .09,
-          style: 4 + arc * 0.23,
-          visible: true,
-        };
-      }
-
-      // One short recoil while both faces are still full size, then close
-      // towards the join. The contact freeze is handled by the game clock.
-      const post = elapsed - flight.contact;
-      const recoil = clamp(post / .102, 0, 1);
-      const kick = Math.sin(Math.PI * recoil) * (1.4 - recoil);
-      const snap = clamp((post - .092) / (duration - flight.contact - .092), 0, 1);
-      const cut = snap * snap * (3 - 2 * snap);
-      return {
-        x: to.x + side * to.width * (.503 + .077 * kick) * (1 - cut),
-        y: to.y - to.width * (.042 * kick + .04 * cut),
-        width: to.width * (1 - cut) * (1 + .045 * kick),
-        tilt: -.049 * kick,
-        roll: -side * (.034 + .078 * kick - cut * .17),
-        twist: side * .04 * kick,
-        style: 4 + .35 * kick + .58 * cut,
-        visible: cut < .94,
-      };
-    }
+    if (mode === 'pair') return pairPose(flight);
 
     if (mode === 'shift') {
-      const p = ease.outBack(t);
+      const p = ease.outCubic(t);
       const arc = Math.sin(Math.PI * t);
       return {
         x: lerp(from.x, to.x, p),
@@ -181,18 +125,18 @@ export function tileFlights(atlas) {
 
     // Accelerate out of the stack and tip into the well with some
     // downward velocity remaining to carry into the landing spring.
-    const p = mode === 'rack' ? t * t * (2.36 - 1.36 * t) : ease.inOutCubic(t);
-    const arc = Math.sin(Math.PI * t);
-    const lift = Math.min(to.width * .34, Math.hypot(from.x - to.x, from.y - to.y) * .14 + 9);
-    const scalePop = 1 + arc * .055;
+    const p = mode === 'rack' ? t * (.4 + t * (1.74 - 1.14 * t)) : ease.inOutCubic(t);
+    const arc = 6.75 * t * (1 - t) * (1 - t);
+    const lift = Math.min(from.width * .54, Math.hypot(from.x - to.x, from.y - to.y) * .24);
+    const scalePop = 1 + arc * .073;
     return {
-      x: lerp(from.x, to.x, p) - side * arc * lift * .28,
+      x: lerp(from.x, to.x, p) - side * arc * lift * .52,
       y: lerp(from.y, to.y, p) - arc * lift,
       altitude: arc,
       width: lerp(from.width, to.width, p) * scalePop,
-      tilt: arc * .24 * Math.cos(2.4 * t),
-      roll: side * arc * .083,
-      twist: side * arc * .096,
+      tilt: -arc * .126,
+      roll: side * arc * .152,
+      twist: side * arc * .176,
       style: 4 + arc * 0.32,
       visible: true,
     };
@@ -205,15 +149,15 @@ export function tileFlights(atlas) {
 
   function launch(id, frame, from, to, mode, side, delayMs = 0, callbacks = null) {
     if (flights.size >= 34 && !flights.has(id)) flights.delete(flights.keys().next().value);
-    const duration = mode === 'pair' ? callbacks.timing.duration
+    const duration = mode === 'pair' ? to.duration
       : mode === 'shift' ? 108 : rackDuration(from, to);
     rackLandings.delete(id);
     flights.set(id, {
       id, frame, from, to, mode, side,
-      path: mode === 'pair' ? pairPath(from, to, side, ui.getLayout().field) : null,
+      path: mode === 'pair' ? pairPath(from, to, side) : null,
       elapsed: -(delayMs / 1000),
       duration: duration / 1000,
-      contact: mode === 'pair' ? callbacks.timing.contact / 1000 : 0,
+      contact: mode === 'pair' ? to.contact / 1000 : 0,
       impacted: false,
       prevX: from.x,
       prevY: from.y,
@@ -235,8 +179,8 @@ export function tileFlights(atlas) {
 
     for (const [id, flight] of flights) {
       const prevElapsed = flight.elapsed;
-      // New touches are never caught in an earlier pair's hit stop.
-      flight.elapsed += flight.impacted ? dt : rdt;
+      // A nearby second hit must not freeze shards that are already airborne.
+      flight.elapsed += rdt;
       if (flight.path && !flight.impacted && flight.elapsed >= flight.contact) {
         flight.elapsed = flight.contact;
       }
@@ -246,7 +190,7 @@ export function tileFlights(atlas) {
         vfx.silkArc(flight.path, vp, flight.contact, flight.side < 0 ? flight.to : null, flight.elapsed);
       }
       if (!reduced && flight.path && flight.side < 0 && t > .16) {
-        const value = Math.min(1, (t - .16) / .29, (1 - t) / .38);
+        const value = Math.min(1, (t - .16) / .23, (1 - t) / .43);
         if (value > focus) {
           focus = value;
           const {x,y,width} = flight.to;
@@ -280,7 +224,7 @@ export function tileFlights(atlas) {
     }
 
     shade.visible = focus > 0;
-    shade.material.uniforms.weight.value = .255 * focus * focus * (3 - 2 * focus);
+    shade.material.uniforms.weight.value = .39 * focus * focus * (3 - 2 * focus);
 
     const uiActive = ui.update(rdt, onStarStamp, reduced);
     const vfxActive = vfx.update(dt, rdt, vp, ui.allSlots(), litMask, reduced);
@@ -289,7 +233,7 @@ export function tileFlights(atlas) {
   }
 
   function draw(renderer, vp) {
-    let count = 0;
+    let count = 0, broken = 0;
 
     function write(id, frame, pose, zPos) {
       if (pose.visible === false || count >= capacity) return;
@@ -303,7 +247,14 @@ export function tileFlights(atlas) {
       pivot.scale.setScalar(w / tileSize.width);
       pivot.updateMatrixWorld(true);
 
-      const shift = zPos > 100 ? .115 + (pose.altitude || 0) * .14 : .07;
+      if (pose.fracture != null) {
+        pieces.mesh.setMatrixAt(broken, model.matrixWorld);
+        pieces.style.setXYZW(broken, frame.left, frame.bottom, pose.style, id * .718);
+        pieces.ao.setXYZW(broken++, pose.fracture, pose.side, pose.hold, 1);
+        return;
+      }
+
+      const shift = zPos > 100 ? .092 + (pose.altitude || 0) * .21 : .07;
       shadow.position.set(pose.x + w * shift * 0.32, vp.height - pose.y - w * shift, -100);
       shadow.scale.set(w * 1.68, w * 1.68 * projectedTileRatio(tilt), 1);
       shadow.rotation.z = roll;
@@ -349,6 +300,11 @@ export function tileFlights(atlas) {
     camera.top = vp.height;
     camera.bottom = 0;
     camera.updateProjectionMatrix();
+    pieces.mesh.count = broken;
+    if (broken) {
+      pieces.mesh.instanceMatrix.needsUpdate = true;
+      pieces.style.needsUpdate = pieces.ao.needsUpdate = true;
+    }
     batch.mesh.count = shadows.count = count;
     shadows.instanceMatrix.needsUpdate = count > 0;
     if (count > 0) {

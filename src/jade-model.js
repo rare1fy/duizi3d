@@ -111,32 +111,87 @@ export function porcelainGeometry() {
 // shoulder, polished brass binding and deep-green translucent foot share
 // the local coordinates of the porcelain profile. The colour swatches
 // are sampled in display space, illumination and decal mixing are linear.
-export function jadeBatch(capacity, atlas) {
-  const geometry = porcelainGeometry();
+export function jadeBatch(capacity, atlas, brokenGeometry = null) {
+  const geometry = brokenGeometry || porcelainGeometry();
   const style = new THREE.InstancedBufferAttribute(new Float32Array(capacity*4),4).setUsage(THREE.DynamicDrawUsage);
   const ao = new THREE.InstancedBufferAttribute(new Float32Array(capacity*4),4).setUsage(THREE.DynamicDrawUsage);
   for (let i=0; i<capacity; i++) ao.setW(i,1);
   geometry.setAttribute('tileStyle',style);
   geometry.setAttribute('tileAO',ao);
   const material = new THREE.ShaderMaterial({
+    defines: brokenGeometry ? { FRACTURED: 1 } : {},
     uniforms:{ sheet:{value:atlas.texture}, cell:{value:atlas.cell} },
     vertexShader:`
       attribute vec4 tileStyle;
       attribute vec4 tileAO;
       varying vec4 st,occ;
       varying vec3 p,eye;
+      #ifdef FRACTURED
+        attribute vec4 shard;
+        varying vec3 cutNormal;
+        varying float heat;
+        vec3 turn(vec3 point, vec3 axis, vec2 cs) {
+          return point * cs.x + cross(axis, point) * cs.y
+            + axis * dot(axis, point) * (1. - cs.x);
+        }
+      #endif
       void main(){
         p=position; st=tileStyle; occ=tileAO;
         mat4 modelView=modelViewMatrix*instanceMatrix;
-        vec4 at=modelView*vec4(position,1.);
+        #ifdef FRACTURED
+          // Each vertex in one solid shares a centre of mass and impulse.
+          // The atlas is sampled in the intact tile's coordinates throughout.
+          float side = tileAO.y;
+          p.xz *= side;
+          vec3 center = vec3(shard.x * side, shard.y, shard.z * side);
+          float t = max(0., tileAO.x - tileAO.z);
+          float pressure = clamp(tileAO.x / tileAO.z, 0., 1.);
+          float rnd = fract(shard.w + st.w * .73);
+          float spin = fract(17.31 * shard.w + st.w * .23);
+          float life = .132 + .094 * rnd;
+          float falloff = smoothstep(life * .24, life, t);
+          float separation = 1. - exp(-24. * t);
+          float scale = (1. - .071 * pressure - .21 * separation) * (1. - falloff);
+          // The closest chips race up/down the seam. Chunks at the outer
+          // edge keep the horizontal impulse of the incoming tile.
+          float outer = clamp(shard.x + .5, 0., 1.);
+          vec3 velocity = vec3(
+            side * (3.9 + 12.8 * outer + (rnd - .5) * 5.1),
+            (shard.y - .32) * 13. + 2.65 + 2.6 * spin,
+            side * shard.z * (18. + 18. * (1. - outer)) + (rnd - .5) * 4.
+          );
+          float travel = (1. - exp(-13. * t)) / 13.;
+          vec3 drift = velocity * (travel + .0014 * pressure);
+          // Gravity is down the screen, even on the rotated left tile.
+          drift += vec3(0., -.396, .918) * (22. * t * t);
+          vec3 axis = normalize(vec3(.28 + spin, (rnd - .5) * 1.5, side * (.32 + rnd)));
+          float angle = travel * (11. + 28. * spin) * (shard.w > .5 ? 1. : -1.);
+          vec2 cs = vec2(cos(angle), sin(angle));
+          vec3 q = center + drift + turn(p - center, axis, cs) * scale;
+          vec3 n = turn(vec3(normal.x * side, normal.y, normal.z * side), axis, cs);
+          cutNormal = mat3(modelView) * n / max(.01, length(modelView[0].xyz));
+          heat = 1. - smoothstep(0., .073, t);
+          occ = vec4(0., 0., 0., 1.);
+          st.z = 4. + .91 * heat;
+          vec4 at=modelView*vec4(q,1.);
+        #else
+          vec4 at=modelView*vec4(position,1.);
+        #endif
         vec3 v=projectionMatrix[2].w==0.?vec3(0.,0.,1.):normalize(-at.xyz);
         eye=vec3(dot(normalize(modelView[0].xyz),v),dot(normalize(modelView[1].xyz),v),dot(normalize(modelView[2].xyz),v));
+        #ifdef FRACTURED
+          eye = turn(eye, axis, vec2(cs.x, -cs.y));
+        #endif
         gl_Position=projectionMatrix*at;
       }
     `,
     fragmentShader:`
       uniform sampler2D sheet;
       uniform vec2 cell;
+      #ifdef FRACTURED
+        varying vec3 cutNormal;
+        varying float heat;
+      #endif
       varying vec4 st,occ;
       varying vec3 p,eye;
       float gauss(float x){return exp(-x*x);}
@@ -251,6 +306,26 @@ export function jadeBatch(capacity, atlas) {
         }
         color=mix(color,vec3(1.,.69,.07),min(.86,light*(outline*.8+.15)*(1.-.64*mask)));
         color+=vec3(.78,.47,.09)*light*(.15+rim);
+        #ifdef FRACTURED
+          // Fresh fractures have a satin ceramic core crossed by the
+          // same narrow brass seam and green backing as the outside.
+          if (dot(cutNormal,cutNormal) > .4) {
+            vec3 n = normalize(cutNormal);
+            float key = max(0., dot(n,vec3(-.51,.74,.44)));
+            float glint = pow(max(0.,dot(n,vec3(-.29,.4,.869))),18.);
+            float reflection = gauss(9. * (p.z + .8 * p.x - .52 * h + .42 * n.y));
+            float grazingCut = (1. - n.z) * (1. - n.z);
+            vec3 stone = mix(vec3(.014,.28,.127),vec3(.98,.826,.59),white);
+            stone = mix(stone,vec3(1.,.52,.04),band);
+            float warm = .39 + .5 * key + .19 * h + .12 * reflection;
+            color = stone * warm + vec3(.021,.057,.05) * (1. - white);
+            color += vec3(1.,.96,.79) * (glint + .21 * reflection + .32 * grazingCut);
+            color += vec3(1.,.60,.09) * (heat * .56 + .26 * band);
+          } else {
+            color += heat * vec3(.097,.055,.021) * (1. - .83 * mask);
+            color += vec3(.01,.113,.047) * (1. - smoothstep(0.,.065,h));
+          }
+        #endif
         gl_FragColor=vec4(color,1.);
         #include <colorspace_fragment>
       }
