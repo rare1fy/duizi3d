@@ -11,14 +11,15 @@ export function planPair(a, b, field, index, combo, final) {
   const reach = Math.max(Math.hypot(a.x - x, a.y - y), Math.hypot(b.x - x, b.y - y)) / width;
   const distance = clamp((reach - 1) / 3.6, 0, 1);
   const stride = .54 + distance * .10;
-  const draw = Math.round(144 + distance * 44);
-  const contact = draw + 66;
-  const hold = final ? 46 : combo >= 3 ? 40 : 34;
-  return { x, y, width, stride, draw, contact, hold, duration: contact + hold + 230 };
+  const draw = Math.round(222 + distance * 52);
+  const contact = draw + 96;
+  const hold = final ? 90 : combo >= 3 ? 82 : 76;
+  const scatter = 380;
+  return { x, y, width, stride, draw, contact, hold, scatter, duration: contact + hold + scatter };
 }
 
 // Time-parametrised path in CSS pixels. Settle the vertical motion first,
-// cock the outside edges, then drive straight through the last 66 ms.
+// cock the outside edges, then drive straight through the final stroke.
 // The streak renderer samples the very same positions as the solid tiles.
 export function pairPath(from, to, side) {
   const { x, y, width, stride } = to;
@@ -51,7 +52,7 @@ export function pairPose(flight) {
     const k = elapsed / contact;
     const u = Math.min(1, k / path.strikeStart);
     const drive = Math.max(0, (k - path.strikeStart) / (1 - path.strikeStart));
-    const lift = ease.outCubic(Math.min(1, elapsed / .064));
+    const lift = ease.outCubic(Math.min(1, elapsed / .086));
     const carry = 1 - lift;
     const bank = lift * (1 - ease.outCubic(clamp((u - .46) / .54, 0, 1)));
     const center = path.getPoint(k);
@@ -66,10 +67,13 @@ export function pairPose(flight) {
     };
   }
 
-  // The split mesh takes over on the exact contact frame. It starts
-  // assembled at the seam and uses seconds from contact for its physics.
+  // Keep opening the cracks and throwing the pieces on separate clocks.
+  // The shader takes normalized progress so timing never changes the range.
+  const age = (elapsed - contact) * 1000;
   return {
     x: to.x + side * to.width * .5, y: to.y, width: to.width,
-    style: 4.91, fracture: elapsed - contact, side, hold: to.hold / 1000,
+    style: 4.91, side,
+    pressure: clamp(age / to.hold, 0, 1),
+    fracture: clamp((age - to.hold) / to.scatter, 0, 1),
   };
 }

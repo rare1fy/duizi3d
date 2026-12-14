@@ -144,13 +144,14 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
           float side = tileAO.y;
           p.xz *= side;
           vec3 center = vec3(shard.x * side, shard.y, shard.z * side);
-          float t = max(0., tileAO.x - tileAO.z);
-          float pressure = clamp(tileAO.x / tileAO.z, 0., 1.);
+          float t = tileAO.x;
+          float pressure = tileAO.z;
           float rnd = fract(shard.w + st.w * .73);
           float spin = fract(17.31 * shard.w + st.w * .23);
-          float life = .132 + .094 * rnd;
-          float falloff = smoothstep(life * .24, life, t);
-          float separation = 1. - exp(-24. * t);
+          // Leave the suit legible through the first part of the tumble.
+          float life = .76 + .24 * rnd;
+          float falloff = smoothstep(life * .35, life, t);
+          float separation = 1. - exp(-5.6 * t);
           float scale = (1. - .071 * pressure - .21 * separation) * (1. - falloff);
           // The closest chips race up/down the seam. Chunks at the outer
           // edge keep the horizontal impulse of the incoming tile.
@@ -160,17 +161,17 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
             (shard.y - .32) * 13. + 2.65 + 2.6 * spin,
             side * shard.z * (18. + 18. * (1. - outer)) + (rnd - .5) * 4.
           );
-          float travel = (1. - exp(-13. * t)) / 13.;
+          float travel = (1. - exp(-3. * t)) / 13.;
           vec3 drift = velocity * (travel + .0014 * pressure);
           // Gravity is down the screen, even on the rotated left tile.
-          drift += vec3(0., -.396, .918) * (22. * t * t);
+          drift += vec3(0., -.396, .918) * (1.17 * t * t);
           vec3 axis = normalize(vec3(.28 + spin, (rnd - .5) * 1.5, side * (.32 + rnd)));
           float angle = travel * (11. + 28. * spin) * (shard.w > .5 ? 1. : -1.);
           vec2 cs = vec2(cos(angle), sin(angle));
           vec3 q = center + drift + turn(p - center, axis, cs) * scale;
           vec3 n = turn(vec3(normal.x * side, normal.y, normal.z * side), axis, cs);
           cutNormal = mat3(modelView) * n / max(.01, length(modelView[0].xyz));
-          heat = 1. - smoothstep(0., .073, t);
+          heat = (1. - .28 * pressure) * (1. - smoothstep(0., .25, t));
           occ = vec4(0., 0., 0., 1.);
           st.z = 4. + .91 * heat;
           vec4 at=modelView*vec4(q,1.);

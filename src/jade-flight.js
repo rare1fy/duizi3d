@@ -250,7 +250,7 @@ export function tileFlights(atlas) {
       if (pose.fracture != null) {
         pieces.mesh.setMatrixAt(broken, model.matrixWorld);
         pieces.style.setXYZW(broken, frame.left, frame.bottom, pose.style, id * .718);
-        pieces.ao.setXYZW(broken++, pose.fracture, pose.side, pose.hold, 1);
+        pieces.ao.setXYZW(broken++, pose.fracture, pose.side, pose.pressure, 1);
         return;
       }
 
@@ -292,7 +292,11 @@ export function tileFlights(atlas) {
 
     let flyIdx = 0;
     for (const [id, flight] of flights) {
-      write(id, flight.frame, sample(flight), 300 + flyIdx++ * 3);
+      const pose = sample(flight);
+      // Separate depth ranges in the orthographic pass. Keep the collision
+      // on top through the crack, then let incoming tiles cover the debris.
+      const depth = pose.fracture == null ? 750 : pose.fracture === 0 ? 1200 : 300;
+      write(id, flight.frame, pose, depth + flyIdx++ * 3);
     }
 
     camera.left = 0;

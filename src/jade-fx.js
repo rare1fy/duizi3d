@@ -35,7 +35,7 @@ export function jadeFeedback(sound) {
         const right = origin(event.secondTile);
         arrivals.delete(event.firstTile.id);
         arrivals.delete(event.secondTile.id);
-        const delay = animate ? index * 165 : 0;
+        const delay = animate ? index * 250 : 0;
         const combo = event.comboCount;
         const isFinal = isWin && index === pairs.length - 1;
         const p = left && right ? planPair(left, right, field, index, combo, isFinal) : null;
@@ -48,24 +48,24 @@ export function jadeFeedback(sound) {
         if (credit) stage.ui.holdScore(result.state.score);
         const fireImpact = () => {
           if (credit) stage.ui.creditScore(result.state.score);
-          const fractureDelay = p ? p.hold / 1000 : .034;
+          const fractureDelay = animate && p ? p.hold / 1000 : .034;
           sound.playPairImpact({ x: p?.x, combo, bonus: index > 0, isFinal, fractureDelay });
           haptic(isFinal || combo >= 4 ? 'heavy' : 'medium');
           if (animate && p) {
             const curVp = stage.viewport();
             stage.vfx.pairImpact(p.x, p.y, p.width, combo, index > 0, curVp, isFinal, fractureDelay);
             stage.boardImpact(p.x, p.y, combo, isFinal, fractureDelay);
-            // Release the score motes after contact, keeping the seam flash clear.
+            // Give the shards time to clear the centre before the score flies out.
             const dst = stage.ui.scoreTarget();
             const orbCount = clamp(combo, 1, 4);
-            stage.clock.after(.143, () => {
+            stage.clock.after(fractureDelay + .16, () => {
               stage.vfx.spawnScoreOrbs(p.x, p.y, dst.x, dst.y, curVp, orbCount, () => stage.ui.pulseScore());
             }, true);
             if (savedFromDanger && index === 0) {
               stage.vfx.reliefPulse(stage.ui.allSlots(), curVp);
             }
             if (isFinal) {
-              stage.clock.after(.192, () => stage.vfx.victoryFountain(stage.viewport()), true);
+              stage.clock.after(fractureDelay + .25, () => stage.vfx.victoryFountain(stage.viewport()), true);
             }
           } else {
             stage.ui.pulseScore();

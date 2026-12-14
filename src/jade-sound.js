@@ -217,7 +217,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     if (!rapid && !bonus && (combo >= 2 || isFinal)) {
       // An ascending glass accent follows the stamp, away from the clack.
       const note = isFinal ? 1.33 : [.67, .75, .84, 1, 1.12, 1.34][Math.min(5, tier - 1)];
-      play('ring', { x, at: t, delay: .095, pitch: note, gain: .15 + tier * .013, jitter: .002 });
+      play('ring', { x, at: t, delay: fractureDelay + .09, pitch: note, gain: .15 + tier * .013, jitter: .002 });
     }
   }
 

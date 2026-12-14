@@ -32,9 +32,28 @@ for (const [ax, ay, bx, by] of [[60, 130, 60, 650], [42, 610, 378, 360], [334, 3
     }
     near(gap, 0);
     near(path.getPoint(1).x, edge);
-    assert.equal(pose(contact).fracture, 0);
-    near(pose(contact).hold, to.hold / 1000);
+    const opening = pose(contact + to.hold / 2000);
+    near(opening.pressure, .5);
+    near(opening.fracture, 0);
+    const release = contact + to.hold / 1000;
+    near(pose(release).pressure, 1);
+    near(pose(release).fracture, 0);
+    near(pose(release + to.scatter / 2000).fracture, .5);
+    near(pose(to.duration / 1000).fracture, 1);
   }
+}
+
+// Even at 30 Hz, show several frames of the joint opening before
+// scattering, including bonus pairs and the final collision.
+for (const [index, combo, final] of [[0, 1, false], [1, 3, false], [0, 4, true]]) {
+  const to = planPair({ x: 54, y: 132 }, { x: 321, y: 674 }, field, index, combo, final);
+  for (const hz of [30, 60, 120]) {
+    const frames = ms => Math.floor(ms * hz / 1000);
+    assert(frames(to.contact - to.draw) >= 2);
+    assert(frames(to.hold) >= 2);
+    assert(frames(to.scatter) >= 10);
+  }
+  assert.equal(to.duration, to.contact + to.hold + to.scatter);
 }
 
 // Compare signed volumes and the glazed surface alone. Counting the
@@ -73,4 +92,4 @@ const solid = measure(tile), fragments = measure(fractureGeometry(tile));
 assert.equal(fragments.count, 16);
 near(fragments.volume, solid.volume);
 near(fragments.area, solid.area);
-console.log('PASS: accelerated edge contact, 16 shards, cut orientation, volume and enamel area');
+console.log('PASS: accelerated contact, crack and scatter timing, 16 shards, cut orientation, volume and enamel area');

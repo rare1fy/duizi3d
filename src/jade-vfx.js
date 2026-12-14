@@ -14,7 +14,6 @@ const JADE = new THREE.Color(0x74cc95);
 const MINT = new THREE.Color(0x64e5ae);
 const AMBER = new THREE.Color(0xff9c42);
 const CRIMSON = new THREE.Color(0xff5238);
-const COMBO_DELAY = .065;
 
 export const TILE = { glow: 0, spark: 1, plum: 2, ring: 3, flare: 4, diamond: 5, streak: 6, disc: 7 };
 
@@ -998,7 +997,7 @@ export function createOverlayVfx(scene) {
       st.busy = true;
       st.pending = combo;
       st.first = true;
-      st.t = -COMBO_DELAY;
+      st.t = -(fractureDelay + .06);
       st.life = combo >= 5 ? .424 : .395;
       st.baseW = Math.min(vp.width * .48, width * (combo < 10 ? 1.78 : 1.97));
       st.baseH = st.baseW * st.cv.height / st.cv.width;
