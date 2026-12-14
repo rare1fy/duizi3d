@@ -328,7 +328,7 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
 
           // The broad softbox follows the bevel. The rim and skylight
           // are negligible away from the shoulder of the tile.
-          if(edge<.20){
+          if(!blocked && edge<.20){
             float u=edge-.048-dot(view,outward)*.058;
             float left=smoothstep(.0,.96,-outward.x);
             float front=max(0.,outward.y);
@@ -349,6 +349,7 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
         float exposure=(1.-.36*crease)*(1.-.185*overhang)*(.89+.11*layer);
         color*=exposure;
         float polish=(1.-.55*overhang)*(.84+.16*layer);
+        if(blocked) polish*=.30;
         color+=vec3(.98,1.,1.)*upper*polish*clearcoat*(1.-.948*mask);
         if(mask>0.){
           float bandLight=gauss((pos.x+.41*pos.y+.15+view.x*.88+view.y*.36)*16.);
@@ -379,15 +380,12 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
           color += heat * vec3(.097,.055,.021) * (1. - .83 * mask);
           color += vec3(.01,.113,.047) * (1. - smoothstep(0.,.065,h));
         #endif
-        // Blocked faces keep a neutral veil at every elevation. Preserve
-        // the bevel and jade backing as a continuous edge of the layer.
+        // Dim the entire porcelain shell, including the rounded shoulder.
+        // Leave a little more light on the binding and the jade foot.
         if(blocked){
           float face=(occ.z<0. ? .30 : .18)+.176*layer;
-          float border=1.-smoothstep(.03,.085,edge);
-          float veil=mix(.66+.12*layer,face,upper*(1.-.53*border));
+          float veil=mix(.46+.12*layer,face,smoothstep(.34,.44,h));
           color=min(color,vec3(1.))*veil;
-          float rim=gauss((edge-.046)*66.)*upper;
-          color+=vec3(.99,.91,.74)*rim*(.13+.20*layer);
         }
         gl_FragColor=vec4(color,1.);
         #include <colorspace_fragment>
