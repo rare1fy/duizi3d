@@ -9,18 +9,23 @@ const drive = t => t * t * (.3 + .7 * t);
 // The slower of the two lifts determines the beat. Keep room for both
 // the outside edge and the bank even when the pair starts on a rail.
 export function planPair(a, b, field, index, combo, final) {
-  const width = Math.min(field.width * .205, field.height * .15) * (index ? .86 : 1);
-  const x = clamp((a.x + b.x) / 2, field.left + 2 * width, field.left + field.width - 2 * width);
-  const y = clamp((a.y + b.y) / 2 + (index ? width * 1.64 : 0),
-    field.top + 1.76 * width, field.top + field.height - 1.18 * width);
+  const width = Math.min(field.width * .205, field.height * .15) * (final ? 1.13 : index ? .86 : 1);
+  const x = final ? field.left + field.width*.5 : clamp((a.x + b.x) / 2, field.left + 2 * width, field.left + field.width - 2 * width);
+  // Pull a streak towards the rack and leave the playable centre clear.
+  // A flower bonus needs its own lane. The very last pair owns the table.
+  const y = final ? field.top + field.height*.51 : combo >= 2 && !index
+    ? field.top + width * 1.03
+    : clamp((a.y + b.y) / 2 + (index ? width * 1.64 : 0),
+        field.top + 1.76 * width, field.top + field.height - 1.18 * width);
   const reach = Math.max(Math.hypot(a.x - x, a.y - y), Math.hypot(b.x - x, b.y - y)) / width;
   const distance = clamp((reach - 1) / 3.6, 0, 1);
   // Neighbouring tiles in one column need lateral clearance before they converge.
   const lead = clamp(1 - Math.abs(a.x - b.x) / width, 0, 1)
     * clamp(3 - Math.abs(a.y - b.y) / width, 0, 1);
-  const stride = .77 + distance * .09;
-  const contact = Math.round(318 + distance * 52);
-  const draw = contact - 128;
+  const streak = clamp((combo-1)/5,0,1);
+  const stride = .77 + distance * .09 + .08*streak;
+  const contact = Math.round(318 + distance * 52 + (final ? 32 : -16*streak));
+  const draw = contact - (final ? 130 : 124);
   const hold = final ? 90 : combo >= 3 ? 82 : 76;
   const scatter = 380;
   return { x, y, width, stride, lead, draw, contact, hold, scatter, duration: contact + hold + scatter };

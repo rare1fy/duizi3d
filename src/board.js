@@ -10,7 +10,8 @@ import { getViewportMetrics, prefersReducedMotion, bindCanvasInput, onAppVisibil
 export { atlas } from './jade-atlas.js';
 
 export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: false, antialias: true, powerPreference: 'high-performance' });
+  const initialView = getViewportMetrics(canvas);
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: false, antialias: initialView.dpr < 1.5, powerPreference: 'high-performance' });
   renderer.autoClear = false;
 
   art.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
@@ -27,7 +28,21 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   const baseCamPos = new THREE.Vector3();
   const baseCamQuat = new THREE.Quaternion();
   let baseFov = frontCamera.fov, baseProj8 = 0, baseProj9 = 0, boardSpan = 6;
-  let vp = getViewportMetrics(canvas);
+  let vp = initialView;
+  // Overlay motion often outlasts every object on the table. Keep a copy
+  // of the resolved table for those frames, without capturing the HUD.
+  const frozen = new THREE.Scene();
+  const copy = new THREE.ShaderMaterial({
+    uniforms: { still: { value: null } },
+    vertexShader: 'void main(){gl_Position=vec4(position.xy,0.,1.);}',
+    fragmentShader: 'uniform sampler2D still; void main(){gl_FragColor=texelFetch(still,ivec2(gl_FragCoord.xy),0);}',
+    depthTest: false, depthWrite: false,
+  });
+  const screenQuad = new THREE.Mesh(new THREE.PlaneGeometry(2,2),copy);
+  screenQuad.frustumCulled = false;
+  frozen.add(screenQuad);
+  let cached = false, clothVersion = -1;
+  let slowFrames = 0, qualityLimit = 2;
 
   const ray = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -36,7 +51,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
   let batch, shadows, fitPoints = [], nodes = new Map(), ids = [], legal = [], legalSet = new Set(), prevLegal = new Set();
   let keyboard = null, gesture = null, uiGesture = null, hoveredId = null, hoverTiltX = 0, hoverTiltZ = 0;
-  let resonantBoardIds = new Set(), blockerIds = new Map();
+  let resonantBoardIds = new Set();
   let queued = false, resting = true, isVisible = true, lastNow = performance.now();
   let shuffleStart = -10, shakeBad = { id: null, time: -10 };
   const impacts = [];
@@ -55,6 +70,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   }
 
   function setHome(value, level, sound, resume) {
+    cached = false;
     atHome=value;
     ui.setHome(value);
     gesture=uiGesture=null;
@@ -83,7 +99,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   function applyCameraPose() {
     if (!fitPoints.length) return;
     const fx = clock.fx;
-    const fov = baseFov * (1 - fx.zoomPunch * 0.72);
+    const fov = baseFov * (1 - (fx.zoomPunch > .002 ? fx.zoomPunch : 0) * 0.72);
     if (Math.abs(camera.fov - fov) > 0.001) {
       camera.fov = fov;
       camera.updateProjectionMatrix();
@@ -109,7 +125,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   }
 
   function writeInstances(dt, rdt) {
-    ids = [];
+    ids.length = 0;
     let animate = false;
     const gTime = clock.fx.time;
     const rTime = clock.fx.rtime;
@@ -117,11 +133,6 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     for (let i = impacts.length - 1; i >= 0; i--) {
       impacts[i].t += rdt;
       if (impacts[i].t > .125) impacts.splice(i, 1);
-      else animate = true;
-    }
-
-    for (const [bid, startT] of blockerIds) {
-      if (rTime - startT > 0.52) blockerIds.delete(bid);
       else animate = true;
     }
 
@@ -279,7 +290,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
           if (gTime - node.resonantSince < 1.5) animate = true;
         }
 
-        // 8. Blocked tile spring shake + culprit blocker amber highlight
+        // Feedback stays on the rejected piece, never on all blockers.
         if (id === shakeBad.id) {
           const bt = (rTime - shakeBad.time) / 0.34;
           if (bt < 1) {
@@ -287,14 +298,6 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
             object.rotation.z += Math.sin(bt * 28) * 0.07 * (1 - bt);
             animate = true;
           }
-        }
-        const blockerStart = blockerIds.get(id);
-        if (blockerStart != null) {
-          const bk = clamp((rTime - blockerStart) / 0.52, 0, 1);
-          const flash = Math.sin(bk * Math.PI);
-          style = 3.25 + flash * 0.58;
-          object.position.y += flash * 0.045;
-          animate = true;
         }
       }
 
@@ -325,7 +328,6 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     shadows.geometry.attributes.restHeight.needsUpdate = true;
     batch.style.needsUpdate = true;
     batch.ao.needsUpdate = true;
-    batch.mesh.computeBoundingSphere();
     return animate;
   }
 
@@ -334,6 +336,16 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     if (!batch && !atHome) return;
     const rawDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
     lastNow = now;
+    // Only lower the backing resolution after sustained missed frames.
+    // Keep CSS coordinates, the camera, and touch geometry unchanged.
+    if (!cut && vp.dpr > 1.25 && !ui.getModal()) {
+      slowFrames = rawDt > .026 ? slowFrames + 1 : Math.max(0, slowFrames-2);
+      if (slowFrames >= 28) {
+        slowFrames = 0;
+        qualityLimit = Math.max(1.25, vp.dpr - .375);
+        resizeNow();
+      }
+    }
     renderer.clear();
     if (atHome) {
       const reduced=isReduced();
@@ -368,7 +380,21 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     applyCameraPose();
     const boardAnim = writeInstances(dt, rdt);
     const vfx3dActive = boardVfx.update(dt, rdt);
-    renderer.render(scene, camera);
+    const moving = boardAnim || vfx3dActive || gesture || hoveredId != null ||
+      clock.fx.trauma > .002 || clock.fx.zoomPunch > .002 || ids.length !== nodes.size;
+    if (moving || clothVersion !== scene.background.version) cached = false;
+    if (cached) {
+      renderer.render(frozen, camera);
+    } else {
+      renderer.render(scene, camera);
+      if (!moving && batch.mesh.count > 6 && !cut) {
+        const tex = copy.uniforms.still;
+        tex.value ??= new THREE.FramebufferTexture(canvas.width, canvas.height);
+        renderer.copyFramebufferToTexture(tex.value);
+        clothVersion = scene.background.version;
+        cached = true;
+      }
+    }
 
     const flightActive = flights.step(dt, rdt, vp, isReduced(), (sx, sy, idx) => {
       flights.vfx.starBurst(sx, sy, vp);
@@ -416,8 +442,12 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
   function resizeNow() {
     const next = getViewportMetrics(canvas);
+    next.dpr = Math.min(next.dpr, qualityLimit, Math.sqrt(2600000 / (next.width * next.height)));
     if (scene.background && vp.width === next.width && vp.height === next.height &&
         vp.dpr === next.dpr && vp.safeTop === next.safeTop && vp.safeBottom === next.safeBottom) return;
+    cached = false;
+    copy.uniforms.still.value?.dispose();
+    copy.uniforms.still.value = null;
     vp = next;
     renderer.setPixelRatio(vp.dpr);
     renderer.setSize(vp.width, vp.height, false);
@@ -445,6 +475,10 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
       batch.mesh.material.dispose();
     }
     batch = jadeBatch(list.length, art);
+    // Restrict precise triangle picking to intersected boxes. The stack
+    // bounds stay conservative even while tiles are being dragged.
+    batch.mesh.geometry.computeBoundingBox();
+    batch.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
     shadows = contactShadows(batch);
     scene.add(batch.mesh, shadows);
     nodes.clear();
@@ -452,7 +486,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     boardVfx.clear();
     clock.clear();
     impacts.length = 0;
-    blockerIds.clear();
+    cached = false;
     prevLegal.clear();
     resonantBoardIds.clear();
     ids = [];
@@ -477,19 +511,8 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     pose();
   }
 
-  function findBlockers(tile, allTiles) {
-    const out = [];
-    for (const other of allTiles) {
-      if (other.id === tile.id) continue;
-      const dx = Math.abs(other.x - tile.x);
-      const dy = Math.abs(other.y - tile.y);
-      if (other.z > tile.z && dx < 2 && dy < 2) out.push(other.id);
-      else if (other.z === tile.z && dy < 2 && dx === 2) out.push(other.id);
-    }
-    return out;
-  }
-
-  function sync(game, state, highlights = [], bad = null, dim = true) {
+  function sync(game, state, highlights = [], bad = null) {
+    cached = false;
     legal = state.clickableTileIds;
     legalSet = new Set(legal);
     if (!legalSet.has(keyboard)) keyboard = null;
@@ -510,7 +533,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
     for (const tile of state.remainingTiles) {
       live.add(tile.id);
-      if (stashTypes.has(tile.tileType) && legalSet.has(tile.id)) {
+      if (!highlights.length && !bad && stashTypes.has(tile.tileType) && legalSet.has(tile.id)) {
         resonantBoardIds.add(tile.id);
       }
       // Compute exact analytical contact & overhang Ambient Occlusion from the 3D grid!
@@ -554,7 +577,8 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
         };
         nodes.set(tile.id, node);
       }
-      node.ao = [leftContact, rightContact, overhang, layerHeight];
+      const blocked = !legalSet.has(tile.id);
+      node.ao = [leftContact, rightContact, overhang, blocked ? -1-layerHeight : layerHeight];
       if (resonantBoardIds.has(tile.id) && !lastResonance.has(tile.id)) node.resonantSince = gTime;
       node.tileRef = tile;
       const hidden = tile.covered && state.openedCoveredTileId !== tile.id;
@@ -566,14 +590,12 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
       }
       if (!isInitialDeal && prevLegal.size > 0 && legalSet.has(tile.id) && !prevLegal.has(tile.id)) {
         node.unlockedAt = gTime;
-        if (!isReduced()) boardVfx.tileBurst(pos, 'unlock');
       }
       node.hidden = hidden;
       node.base.copy(pos);
       node.frame = nextFrame;
-      const blocked = !legalSet.has(tile.id);
-      // Graceful depth readability on mobile: blocked buried tiles gently recede into warm emerald shadow!
-      node.emphasis = tile.id === bad ? 2 : highlights.includes(tile.id) || tile.id === keyboard ? 1 : (dim && blocked) ? 3 : 0;
+      const marked = highlights.length ? highlights.includes(tile.id) : tile.id === keyboard;
+      node.emphasis = tile.id === bad ? 2 : marked ? 1 : blocked ? 3 : 0;
     }
 
     for (const id of nodes.keys()) {
@@ -582,13 +604,6 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
     if (bad != null && shakeBad.id !== bad) {
       shakeBad = { id: bad, time: clock.fx.rtime };
-      const badTile = state.remainingTiles.find(t => t.id === bad);
-      if (badTile) {
-        blockerIds.clear();
-        for (const bid of findBlockers(badTile, state.remainingTiles)) {
-          blockerIds.set(bid, clock.fx.rtime);
-        }
-      }
     }
     if (bad == null) shakeBad.id = null;
 
@@ -648,9 +663,9 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     const worldPt = screenToWorld(screenX, screenY);
     boardVfx.impactAt(worldPt, combo);
     impacts.push({ x: worldPt.x, z: worldPt.z, t: 0, power: clamp(0.75 + combo * 0.16, 0.85, 2.1) });
-    clock.shake(isFinal ? .38 : .23);
+    clock.shake(isFinal ? .46 : .235 + Math.min(5,combo-1)*.023);
     clock.hitstop(fractureDelay);
-    if (isFinal || combo >= 3) clock.zoom(isFinal ? .027 : .014);
+    if (isFinal || combo >= 3) clock.zoom(isFinal ? .039 : .016);
     request();
   }
 
@@ -810,6 +825,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
   onAppVisibility(vis => {
     isVisible = vis;
+    cached = false;
     if (vis) {
       lastNow = performance.now();
       request();
@@ -856,7 +872,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
       boardVfx.clear();
       clock.clear();
       impacts.length = 0;
-      blockerIds.clear();
+      cached = false;
       request();
     },
     request,

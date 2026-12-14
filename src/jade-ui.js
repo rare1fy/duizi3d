@@ -1,4 +1,4 @@
-import { createDialogs, ruyiPlaque } from './enamel-dialogs.js';
+import { createDialogs, ruyiPlaque, victoryBeats, scoreText } from './enamel-dialogs.js';
 import { paintAlbum } from './jade-album.js';
 import { paintLevels } from './jade-levels.js';
 import { tableLayout } from './enamel-table.js';
@@ -54,8 +54,8 @@ function raised(g, text, x, y, size, width, depth = .065) {
   g.restore();
 }
 
-function paintControls(g, layout, state, hits, art) {
-  const {sx,toolButtons,scorePlaque,progress,soundBtn} = layout;
+function paintCounters(g, layout, state) {
+  const {scorePlaque,progress} = layout;
   function anchor(r) {
     g.save();
     g.translate(r.x,r.y);
@@ -74,10 +74,16 @@ function paintControls(g, layout, state, hits, art) {
     g.fill();
     g.restore();
   }
-  const points = String(Math.round(state.displayScore));
+  const points = scoreText(state.displayScore);
   const scoreWidth = Math.min(107, 24 * points.length);
   raised(g,'脑力',142-(scoreWidth+17)/2,80,31,66);
   raised(g,points,142+(64+17)/2,80,38*(1+state.scorePop*.12),scoreWidth+3);
+  if (state.award) {
+    const t = state.award.t;
+    const k = 1 - (1-Math.min(1,t/.19))**3;
+    g.globalAlpha = clamp((.62-t)/.17,0,1);
+    raised(g,'+'+scoreText(state.award.points),122,161-k*19,34+6*Math.sin(k*Math.PI),146,.09);
+  }
   g.restore();
   anchor(progress);
   raised(g,state.remainingTiles + '/' + state.totalTiles,426,131,32,215);
@@ -100,6 +106,16 @@ function paintControls(g, layout, state, hits, art) {
     }
   }
   g.restore();
+}
+
+function paintControls(g, layout, state, hits, art) {
+  const {sx,toolButtons,soundBtn} = layout;
+  function anchor(r) {
+    g.save();
+    g.translate(r.x,r.y);
+    g.scale(r.scale,r.scale);
+    g.translate(-r.ax,-r.ay);
+  }
   anchor(soundBtn);
   if (!state.soundOn) {
     g.lineCap='round';
@@ -175,6 +191,15 @@ export function createJadeUI(overlayScene, art) {
   frontMesh.renderOrder = 27;
   frontMesh.frustumCulled = false;
   overlayScene.add(frontMesh);
+  // Score and progress change on most impact frames. Keep them on a
+  // small independent surface, behind the popup and the travelling plaque.
+  const counters = new THREE.Mesh(quadGeo, new THREE.MeshBasicMaterial({
+    transparent: true, depthTest: false, depthWrite: false,
+  }));
+  counters.frustumCulled = false;
+  counters.renderOrder = 26;
+  overlayScene.add(counters);
+  let counterDirty = true, counterX = 0, counterY = 0;
   const modalScene = new THREE.Scene();
   const modalCamera = new THREE.OrthographicCamera(-.5,.5,.5,-.5,0,10);
   modalCamera.position.z = 1;
@@ -215,6 +240,18 @@ export function createJadeUI(overlayScene, art) {
     vp = nextVp;
     const { width:W, height:H } = vp;
     layout = tableLayout(vp);
+    const a = layout.scorePlaque, b = layout.progress;
+    counterX = Math.floor(Math.min(a.x,b.x) - 5);
+    counterY = Math.floor(Math.min(a.y, b.y - 50*b.scale) - 5);
+    const width = Math.ceil(Math.max(a.x+a.w,b.x+b.w) + 5 - counterX);
+    const height = Math.ceil(Math.max(a.y+a.h+74*a.scale,b.y+b.h) + 5 - counterY);
+    const cv = createOffscreenCanvas(width*vp.dpr, height*vp.dpr);
+    counters.material.map?.dispose();
+    counters.material.map = makeHudTex(cv);
+    counters.material.needsUpdate = true;
+    counters.position.set(counterX + width/2, H - counterY - height/2, 158);
+    counters.scale.set(width, height, 1);
+    counterDirty = true;
 
     // WebGL2 texStorage2D resize-safe: recreate CanvasTexture when dimensions change!
     const cw = Math.max(1, Math.round(W * vp.dpr));
@@ -347,20 +384,25 @@ export function createJadeUI(overlayScene, art) {
       frontDirty = true;
       active = true;
     }
-    if (Math.abs(state.displayScore - state.targetScore) > 0.4) {
+    if (state.award) {
+      state.award.t += rdt;
+      if (state.award.t>=.62 || reduced) state.award = null;
+      counterDirty = active = true;
+    }
+    if (state.displayScore !== state.targetScore) {
       state.displayScore = reduced ? state.targetScore : damp(state.displayScore, state.targetScore, 15, rdt);
-      if (Math.abs(state.displayScore - state.targetScore) <= 0.6) state.displayScore = state.targetScore;
-      frontDirty = true;
+      if (Math.abs(state.displayScore - state.targetScore) <= .05) state.displayScore = state.targetScore;
+      counterDirty = true;
       active = true;
     }
     if (state.scorePop > 0.005) {
       state.scorePop = Math.max(0, state.scorePop - rdt * 4.2);
-      frontDirty = true;
+      counterDirty = true;
       active = true;
     }
     if (state.progressFlash > 0.005) {
       state.progressFlash = Math.max(0, state.progressFlash - rdt * 3.5);
-      frontDirty = true;
+      counterDirty = true;
       active = true;
     }
 
@@ -390,33 +432,37 @@ export function createJadeUI(overlayScene, art) {
       }
       if (state.modal === 'win' && state.winData) {
         const d = state.winData;
-        d.elapsed += rdt;
-        if (Math.abs(d.rollScore - d.score) > 0.5) {
-          d.rollScore = damp(d.rollScore, d.score, 6.5, rdt);
-          if (Math.abs(d.rollScore - d.score) <= 1) d.rollScore = d.score;
-          frontDirty = true;
-          active = true;
-        }
-        const starTimes = [0.22, 0.48, 0.74];
-        const starCoords = createDialogs(state,layout,hitZones).starCoords();
-        for (let i = 0; i < d.stars; i++) {
-          if (d.elapsed >= starTimes[i]) {
+        if (d.elapsed < 1.6) {
+          d.elapsed = reduced ? 1.6 : Math.min(1.6, d.elapsed + rdt);
+          const t = clamp((d.elapsed - .34) / .61, 0, 1);
+          d.rollScore = d.score * (1-(1-t)**2);
+          for (let i = 0; i < d.stars; i++) {
+            const age = d.elapsed - victoryBeats[i];
+            if (age < 0) continue;
             if (d.stampedStars <= i) {
               d.stampedStars = i + 1;
-              onStarStamp?.(starCoords[i][0], starCoords[i][1], i);
+              if (!reduced) {
+                const [x,y] = createDialogs(state,layout,hitZones).starCoords()[i];
+                onStarStamp?.(x,y,i);
+              }
             }
-            if (d.starAnims[i] < 1) {
-              d.starAnims[i] = Math.min(1, d.starAnims[i] + rdt * 4.2);
-              frontDirty = true;
-              active = true;
-            }
-          } else {
-            active = true;
+            d.starAnims[i] = clamp(age/.26,0,1);
           }
+          frontDirty = active = true;
         }
       }
     }
 
+    if (counterDirty && !state.home) {
+      const map = counters.material.map;
+      const g = map.image.getContext('2d');
+      g.setTransform(1,0,0,1,0,0);
+      g.clearRect(0,0,map.image.width,map.image.height);
+      g.setTransform(vp.dpr,0,0,vp.dpr,-counterX*vp.dpr,-counterY*vp.dpr);
+      paintCounters(g,layout,state);
+      map.needsUpdate = true;
+      counterDirty = false;
+    }
     if (frontDirty) paintFront();
     return active;
   }
@@ -440,12 +486,12 @@ export function createJadeUI(overlayScene, art) {
 
   function syncGame({ level, totalTiles, remainingTiles, score, stashCount, undoEnabled, soundOn, hapticsOn }) {
     if (level != null && state.level !== level) { state.level = level; frontDirty = true; }
-    if (totalTiles != null && state.totalTiles !== totalTiles) { state.totalTiles = totalTiles; frontDirty = true; }
-    if (remainingTiles != null && state.remainingTiles !== remainingTiles) { state.remainingTiles = remainingTiles; frontDirty = true; }
+    if (totalTiles != null && state.totalTiles !== totalTiles) { state.totalTiles = totalTiles; counterDirty = true; }
+    if (remainingTiles != null && state.remainingTiles !== remainingTiles) { state.remainingTiles = remainingTiles; counterDirty = true; }
     if (score != null && score !== scoreDue && state.targetScore !== score) {
       state.targetScore = score;
       if (score === 0) state.displayScore = 0;
-      frontDirty = true;
+      counterDirty = true;
     }
     if (stashCount !== state.stashCount) { state.stashCount = stashCount; frontDirty = true; }
     if (undoEnabled != null && state.undoEnabled !== undoEnabled) { state.undoEnabled = undoEnabled; frontDirty = true; }
@@ -456,16 +502,17 @@ export function createJadeUI(overlayScene, art) {
   // Show the earned points on contact even if another pair is already
   // airborne. The final mote landing gives the digits their second accent.
   function holdScore(score) { scoreDue = score; }
-  function creditScore(score) {
+  function creditScore(score, points) {
     if (scoreDue === score) scoreDue = null;
+    if (points > 0) state.award = {t:0,points};
     state.targetScore = Math.max(score, state.targetScore);
     state.progressFlash = 1;
     state.scorePop = .45;
-    frontDirty = true;
+    counterDirty = true;
   }
-  function pulseScore() { state.scorePop = 1; frontDirty = true; }
+  function pulseScore() { state.scorePop = 1; counterDirty = true; }
   function showIntro(sub) { state.intro = sub ? { sub, t: 0, dur: 2.4 } : null; frontDirty = true; }
-  function showToast(text, dur = 1.8) { state.toast = text ? { text, t: 0, dur } : null; frontDirty = true; }
+  function showToast(text, dur = 1.8) { if (!text && !state.toast) return; state.toast = text ? { text, t: 0, dur } : null; frontDirty = true; }
   function openWin(data) { state.modal = 'win'; state.modalAnim = 0; state.winData = { ...data, rollScore: 0, elapsed: 0, stampedStars: 0, starAnims: [0, 0, 0] }; frontDirty = true; }
   function openLost() { state.modal = 'lost'; state.modalAnim = 0; frontDirty = true; }
   function openSettings(draft) { state.modal = 'settings'; state.modalAnim = 0; state.settingsDraft = { ...draft }; frontDirty = true; }
@@ -516,6 +563,8 @@ export function createJadeUI(overlayScene, art) {
     resetFeedback() {
       scoreDue = null;
       state.targetScore = state.displayScore = state.progressFlash = state.scorePop = 0;
+      state.award = null;
+      counterDirty = true;
       state.pressedId = state.released = null;
       frontDirty = true;
     },

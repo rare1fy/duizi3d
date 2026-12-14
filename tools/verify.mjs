@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-import {createGame,rules} from '../src/play.js';
+import {createGame,rules,hintPair} from '../src/play.js';
+import {callFor} from '../src/jade-calls.js';
+import {scoreText,victoryBeats} from '../src/enamel-dialogs.js';
 import {enamelNames} from '../src/enamel-faces.js';
 import {tableLayout} from '../src/enamel-table.js';
 import {frontCamera,tileSize} from '../src/jade-model.js';
@@ -9,6 +11,20 @@ const read=name=>JSON.parse(fs.readFileSync(new URL('../data/'+name+'.json',impo
 const frames=read('frames');
 const valid = new Set([...Object.keys(frames), ...enamelNames]);
 assert.equal(enamelNames.length,43);
+assert(fs.statSync(new URL('../data/jade-audio/calls.mp3',import.meta.url)).size>0);
+assert.equal(callFor('vita-tile-face-enamel-32').text,'红中');
+assert.equal(callFor('vita-tile-face-traditional-34').text,'红中');
+assert.equal(callFor('vita-tile-face-enamel-10').text,'一条');
+assert.equal(callFor('vita-tile-face-enamel-19').text,'一筒');
+assert.equal(callFor('vita-tile-back-enamel-1'),null);
+assert.equal(scoreText(1.1+1.2+1.3),'3.6');
+assert(victoryBeats.length===3 && victoryBeats.every((t,i)=>t>0 && (!i || t>victoryBeats[i-1])));
+for(let i=1;i<=42;i++){
+  const cue=callFor(i);
+  assert.equal(cue,callFor(enamelNames[i-1]));
+  assert(cue.start>0 && cue.duration>.2);
+  if(i<42)assert(cue.start+cue.duration<=callFor(i+1).start);
+}
 for (const [width,height] of [[320,480],[360,640],[375,667],[390,844],[412,892],[360,900],[768,1024],[1259,848],[1366,768],[844,390],[640,360],[1100,650],[1024,830]]) {
   const layout=tableLayout({width,height,safeTop:12,safeBottom:8});
   assert.equal(layout.sx,layout.sy);
@@ -43,6 +59,7 @@ function verifyFaces(game,skin) {
   for (const tile of game.tiles) {
     const name=game.faceName(tile);
     assert(valid.has(name), name);
+    assert(callFor(name)?.duration>0,'missing voice for '+name);
     if (tile.covered) assert(valid.has(game.faceName(tile,true)));
     if (skin!=='enamel' || tile.collectible || tile.flowerPairId!=null) continue;
     assert(name.startsWith('vita-tile-face-enamel-'));
@@ -79,12 +96,24 @@ for(const variant of 'abcd'){
   }
   if (variant==='a') {
     const live=createGame(config,5,{skin:'enamel',random});
+    const state=live.session.getState(), paths=live.hint();
+    const buried=paths.find(h=>h.boardTileIds.length>2);
+    assert(buried);
+    assert.deepEqual(hintPair([buried],state,0).boardTileIds,buried.boardTileIds.slice(0,2));
+    for(let i=0;i<paths.length;i++) {
+      const selected=hintPair(paths,state,i);
+      assert.equal(selected.boardTileIds.length+selected.stashTileIds.length,2);
+      assert(selected.boardTileIds.every(id=>state.clickableTileIds.includes(id)));
+    }
+    assert.deepEqual(hintPair([{boardTileIds:[8,11,12],stashTileIds:[1]}],state,0),
+      {boardTileIds:[8],stashTileIds:[1]});
     for (const id of [70,62]) {
       assert.equal(live.faceName(live.tiles.find(t=>t.id===id)),'vita-tile-face-enamel-32');
       assert(live.session.clickTile(id).accepted);
     }
     assert.equal(live.session.getState().stashTiles.length,0);
     assert.equal(live.session.getState().remainingTiles.length,68);
+    assert.equal(scoreText(live.session.getState().score),'1.1');
   }
   assert.equal(createGame(config,101,{random}).level.levelNumber,config.applicationSettings.mainLevel.progression.cycleSourceStartLevelNumber);
   const first=createGame(config,1,{random}),[left,right]=first.tiles;

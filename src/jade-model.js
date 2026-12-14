@@ -10,7 +10,9 @@ export function corners(center, halfWidth, halfLength, height) {
     points.push(new THREE.Vector3(center.x + side * halfWidth, center.y + elevation, center.z + end * halfLength));
   return points;
 }
-export const frontCamera = Object.freeze({ fov: 11.8, pitch: 0.407 });
+// The rack and collision camera always see the original profile. On the
+// board use a longer lens to keep the top and bottom rows close in scale.
+export const frontCamera = Object.freeze({ fov: 8.6, pitch: 0.407 });
 
 // Project the full solid, including the jade foot, at the board's viewing
 // angle. Tile widths are in model units. Only the overlay is orthographic.
@@ -19,7 +21,12 @@ export function projectedTileRatio(pitch = frontCamera.pitch) {
 }
 
 export function fitCamera(camera, points, target, aspect) {
-  const back = new THREE.Vector3(0, Math.cos(frontCamera.pitch), Math.sin(frontCamera.pitch));
+  // See more of the front wall on low stacks. On tall layouts return
+  // towards overhead so several layers cannot hide the row behind them.
+  // Fit once per level, never change the angle as tiles disappear.
+  const layers = target.y * 2 / tileSize.thickness;
+  const pitch = THREE.MathUtils.lerp(.505, .384, THREE.MathUtils.smoothstep(layers, 3, 6));
+  const back = new THREE.Vector3(0, Math.cos(pitch), Math.sin(pitch));
   const right = new THREE.Vector3().crossVectors(camera.up, back).normalize();
   const up = new THREE.Vector3().crossVectors(back, right);
   const vertical = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
@@ -47,7 +54,9 @@ export function fitCamera(camera, points, target, aspect) {
   }
   const distance = far, extent = limits(distance);
   camera.aspect = aspect;
-  camera.near = 0.09;
+  // Keep precision at the stack: the contact shadow sits only .008 above
+  // the next face and can otherwise intersect it at long focal lengths.
+  camera.near = distance * .25;
   camera.far = distance + 50;
   camera.position.copy(target).addScaledVector(back, distance);
   camera.lookAt(target);
@@ -60,32 +69,24 @@ export function fitCamera(camera, points, target, aspect) {
 
 export function porcelainGeometry() {
   const halfLength = tileSize.length / 2, top = tileSize.thickness, vertices = [], indices = [];
+  // Keep curvature at the foot, brass joint and shoulder. Lighting and
+  // decal coordinates are analytic, so the walls need no extra loops.
   const sections = [
     [0, 0.069, 0.119],
-    [0.009, 0.044, 0.134],
     [0.029, 0.020, 0.142],
-    [0.053, 0.008, 0.151],
     [0.091, 0.001, 0.154],
     [0.288, 0.001, 0.155],
     [0.314, 0.006, 0.151],
-    [0.324, 0.002, 0.152],
     [0.351, 0.000, 0.155],
-    [0.389, 0.001, 0.154],
     [0.399, 0.006, 0.151],
     [0.411, 0.002, 0.153],
-    [0.456, 0.000, 0.156],
     [top - 0.129, 0, 0.156],
-    [top - 0.086, 0.003, 0.153],
     [top - 0.060, 0.010, 0.148],
-    [top - 0.040, 0.021, 0.139],
     [top - 0.025, 0.035, 0.127],
-    [top - 0.014, 0.053, 0.111],
     [top - 0.007, 0.077, 0.092],
-    [top - 0.003, 0.118, 0.075],
-    [top - 0.0008, 0.185, 0.061],
-    [top, 0.245, 0.044],
+    [top, 0.185, 0.061],
   ];
-  const steps = 10, count = (steps + 1) * 4;
+  const steps = 5, count = (steps + 1) * 4;
   for (const [row, [elevation, inset, radius]] of sections.entries()) {
     for (let corner = 0; corner < 4; corner++) for (let step = 0; step <= steps; step++) {
       const theta = (corner + step / steps) * Math.PI / 2;
@@ -98,12 +99,15 @@ export function porcelainGeometry() {
       indices.push(prev, prev + count, next, next, prev + count, next + count);
     }
   }
-  const last = (sections.length - 1) * count;
-  for (let col = 1; col < count - 1; col++) indices.push(last, last + col + 1, last + col, 0, col, col + 1);
+  const last = (sections.length - 1) * count, cap = last + count;
+  vertices.push(0, top, 0, 0, 0, 0);
+  for (let col = 0; col < count; col++) {
+    const next = (col + 1) % count;
+    indices.push(cap, last + next, last + col, cap + 1, col, next);
+  }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   geometry.setIndex(indices);
-  geometry.computeVertexNormals();
   return geometry;
 }
 
@@ -209,91 +213,125 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
       void main(){
         vec2 pos=p.xz;
         float h=p.y;
-        float edge=-roundBox(pos,vec2(.5,.66667),.156);
-        float upper=smoothstep(.606,.695,h);
+        #ifdef FRACTURED
+          // Fresh fractures have a satin ceramic core crossed by the
+          // same narrow brass seam and green backing as the outside.
+          if (dot(cutNormal,cutNormal) > .4) {
+            float band=smoothstep(.293,.308,h)*(1.-smoothstep(.398,.413,h));
+            float white=smoothstep(.390,.410,h);
+            vec3 n = normalize(cutNormal);
+            float key = max(0., dot(n,vec3(-.51,.74,.44)));
+            float glint = pow(max(0.,dot(n,vec3(-.29,.4,.869))),18.);
+            float reflection = gauss(9. * (p.z + .8 * p.x - .52 * h + .42 * n.y));
+            float grazingCut = (1. - n.z) * (1. - n.z);
+            vec3 stone = mix(vec3(.014,.28,.127),vec3(.98,.826,.59),white);
+            stone = mix(stone,vec3(1.,.52,.04),band);
+            float warm = .39 + .5 * key + .19 * h + .12 * reflection;
+            vec3 color = stone * warm + vec3(.021,.057,.05) * (1. - white);
+            color += vec3(1.,.96,.79) * (glint + .21 * reflection + .32 * grazingCut);
+            color += vec3(1.,.60,.09) * (heat * .56 + .26 * band);
+            gl_FragColor=vec4(color,1.);
+            #include <colorspace_fragment>
+            return;
+          }
+        #endif
+
+        // A negative fourth AO component keeps the lock independent of
+        // touch feedback. The rack and flying pieces default to layer 1.
         float mode=st.z;
-        float blocked=(mode>2.5 && mode<3.25) ? 1. : 0.;
+        bool blocked=occ.w<0. || (mode>2.5 && mode<3.25);
+        float layer=occ.w<0. ? -1.-occ.w : occ.w;
         vec2 view=eye.xz-vec2(0.,.395);
-        // The rounded shoulder has continuous curvature across the four
-        // quadrants. Use its local outward direction for the strip lights.
         vec2 knee=abs(pos)-vec2(.344,.51067);
         vec2 nd=max(knee,vec2(0.));
-        vec2 outward=sign(pos)*(nd/max(length(nd),.0001));
-        float grazing=dot(view,outward);
-        float facing=dot(outward,vec2(-.85,.53));
+        float radius=length(nd);
+        float edge=.156-radius-min(max(knee.x,knee.y),0.);
+        float upper=smoothstep(.606,.695,h);
         float x=pos.x+view.x*.32;
-        float gloss=gauss((x+.327)*16.)+.44*gauss((x-.351)*19.);
-        float rim=gauss((edge-.048)*55.);
+        vec3 shell=vec3(0.);
+        // Most pixels are on the face. Only evaluate the reflections for
+        // visible materials, with a small overlap at each polished seam.
+        if(h<.695){
+          float gloss=gauss((x+.327)*16.)+.44*gauss((x-.351)*19.);
+          if(h<.413){
+            // Thin raised gold binding. Abrupt dark-to-bright transitions in
+            // the reflected horizon keep it legible even at phone scale.
+            float env=.54+.21*cos(x*18.+.45)+.18*sin(32.*x-.4)+.39*gloss;
+            float stripe=gauss((h-.357)*34.);
+            vec3 brass=mix(vec3(.45,.185,.008),vec3(1.,.76,.045),clamp(.4*env+.66*stripe,0.,1.));
+            brass+=vec3(.59,.48,.235)*(gauss((h-.373)*100.)+.69*gloss)*stripe;
+            brass*=.58+.42*smoothstep(.303,.335,h);
+            brass+=vec3(.24,.168,.017)*gauss((h-.332)*90.)*(.4+env);
+            vec3 green=vec3(0.);
+            if(h<.34){
+              // The green backing is luminous in the middle with dark absorption
+              // just beneath the binding and a fine reflected edge at the table.
+              float transmitted=smoothstep(.005,.132,h)*(1.-smoothstep(.238,.34,h));
+              green=mix(vec3(.004,.100,.047),vec3(.008,.353,.127),transmitted*.87+.14-.21*x);
+              green+=vec3(.08,.14,.064)*gloss+vec3(.12,.12,.015)*gauss((x+.39)*23.);
+              green+=vec3(.01,.063,.023)*gauss((h-.12)*22.);
+              green*=1.-.37*gauss((h-.31)*44.);
+              green+=vec3(.18,.20,.067)*gauss((x+.377)*47.)*transmitted;
+              green+=vec3(.05,.107,.037)*gauss((x-.426)*40.)*transmitted;
+              green+=vec3(.02,.15,.073)*gauss((h-.257)*51.)*(.36+gloss);
+            }
+            shell=mix(green,brass,smoothstep(.293,.308,h));
+          }
+          if(h>.398){
+            vec3 wall=mix(vec3(.696,.512,.319),vec3(.94,.813,.641),smoothstep(.391,.653,h));
+            wall*=1.-.113*pos.x;
+            wall+=.09*gloss+.088*gauss((h-.631)*40.);
+            shell=mix(shell,wall,smoothstep(.398,.413,h));
+          }
+        }
 
-        // Thin raised gold binding. Abrupt dark-to-bright transitions in
-        // the reflected horizon keep it legible even at phone scale.
-        float band=smoothstep(.293,.308,h)*(1.-smoothstep(.398,.413,h));
-        float white=smoothstep(.390,.410,h);
-        float env=.54+.21*cos(x*18.+.45)+.18*sin(32.*x-.4)+.39*gloss;
-        float stripe=gauss((h-.357)*34.);
-        vec3 brass=mix(vec3(.45,.185,.008),vec3(1.,.76,.045),clamp(.4*env+.66*stripe,0.,1.));
-        brass+=vec3(.59,.48,.235)*(gauss((h-.373)*100.)+.69*gloss)*stripe;
-        brass*=.58+.42*smoothstep(.303,.335,h);
-        brass+=vec3(.24,.168,.017)*gauss((h-.332)*90.)*(.4+env);
-        // The green backing is luminous in the middle with dark absorption
-        // just beneath the binding and a fine reflected edge at the table.
-        float transmitted=smoothstep(.005,.132,h)*(1.-smoothstep(.238,.34,h));
-        vec3 green=mix(vec3(.004,.100,.047),vec3(.008,.353,.127),transmitted*.87+.14-.21*x);
-        green+=vec3(.08,.14,.064)*gloss+vec3(.12,.12,.015)*gauss((x+.39)*23.);
-        green+=vec3(.01,.063,.023)*gauss((h-.12)*22.);
-        green*=1.-.37*gauss((h-.31)*44.);
-        green+=vec3(.18,.20,.067)*gauss((x+.377)*47.)*transmitted;
-        green+=vec3(.05,.107,.037)*gauss((x-.426)*40.)*transmitted;
-        green+=vec3(.02,.15,.073)*gauss((h-.257)*51.)*(.36+gloss);
-        // Warm diffuse core and cool specular reflection in the clear glaze.
-        float across=clamp(.5+.71*pos.x+.26*pos.y,0.,1.);
-        vec3 wall=mix(vec3(.696,.512,.319),vec3(.94,.813,.641),smoothstep(.391,.653,h));
-        wall*=1.-.113*pos.x;
-        wall+=.09*gloss+.088*gauss((h-.631)*40.);
-        vec3 ivory=mix(vec3(.995,.942,.831),vec3(.943,.874,.789),across);
-        ivory+=vec3(.016,.009,.003)*gauss((length(pos+vec2(.10,-.19))-.33)*3.5);
-        float roll=1.-smoothstep(.002,.078,edge);
-        ivory-=vec3(.117,.119,.107)*roll*(.88-.54*facing);
-        vec3 shell=mix(mix(green,wall,white),brass,band);
-        shell=mix(shell,ivory,upper);
-        vec3 color=sRGBTransferEOTF(vec4(shell,1.)).rgb;
-        vec2 uv=vec2(p.x/.898,-p.z/1.203)+.5;
-        vec4 icon=texture2D(sheet,st.xy+clamp(uv,.008,.992)*cell,-.27);
-        float mask=icon.a*smoothstep(.670,.688,h)*step(max(abs(uv.x-.5),abs(uv.y-.5)),.5);
-        color=mix(color,icon.rgb,mask);
-        // Large softbox over the left shoulder and a reflected white lip.
-        // The light travels around the bevel as the physical tile tips.
-        float u=edge-.048-grazing*.058;
-        float left=smoothstep(.0,.96,-outward.x);
-        float front=max(0.,outward.y);
-        float hot=gauss((u-.005)*86.)*(.169+.286*left+.21*front);
-        float wash=gauss((u-.002)*29.)*(.043+.081*left+.044*front);
-        float cap=gauss((pos.x-.364+view.x*.13)*18.)*gauss((pos.y-.576)*22.);
-        vec2 window=pos+vec2(.296,.475)+view*.29;
-        window.x+=window.y*.255;
-        float paneLight=(.45*pane(window)+.025*gauss(length(window)*6.));
-        float soft=.021*gauss((pos.x+pos.y*.32+.39+view.x*.51)*8.);
-        // A cool skylight runs across the far edge and down the right
-        // shoulder. The window reflection fades as it rolls off the dome.
-        float skylight=gauss((u-.014)*104.)*(.13*max(0.,-outward.y)+.086*max(0.,outward.x));
-        paneLight*=smoothstep(.035,.092,edge);
-        float clearcoat=hot+wash+.192*cap+paneLight+soft+skylight;
+        float clearcoat=0.;
+        float mask=0.;
+        vec3 decal=vec3(0.);
+        if(h>.606){
+          vec2 outward=sign(pos)*(nd/max(radius,.0001));
+          float facing=dot(outward,vec2(-.85,.53));
+          float across=clamp(.5+.71*pos.x+.26*pos.y,0.,1.);
+          vec3 ivory=mix(vec3(.995,.942,.831),vec3(.943,.874,.789),across);
+          float roll=1.-smoothstep(.002,.078,edge);
+          ivory-=vec3(.117,.119,.107)*roll*(.88-.54*facing);
+          shell=mix(shell,ivory,upper);
+          vec2 uv=vec2(p.x/.898,-p.z/1.203)+.5;
+          vec4 icon=texture2D(sheet,st.xy+clamp(uv,.008,.992)*cell,-.27);
+          mask=icon.a*smoothstep(.670,.688,h)*step(max(abs(uv.x-.5),abs(uv.y-.5)),.5);
+          decal=icon.rgb;
+
+          // The broad softbox follows the bevel. The rim and skylight
+          // are negligible away from the shoulder of the tile.
+          if(edge<.20){
+            float u=edge-.048-dot(view,outward)*.058;
+            float left=smoothstep(.0,.96,-outward.x);
+            float front=max(0.,outward.y);
+            float hot=gauss((u-.005)*86.)*(.169+.286*left+.21*front);
+            float wash=gauss((u-.002)*29.)*(.043+.081*left+.044*front);
+            float skylight=gauss((u-.014)*104.)*(.13*max(0.,-outward.y)+.086*max(0.,outward.x));
+            clearcoat=hot+wash+skylight;
+          }
+          vec2 window=pos+vec2(.296,.475)+view*.29;
+          window.x+=window.y*.255;
+          clearcoat+=.45*pane(window)*smoothstep(.035,.092,edge);
+          clearcoat+=.021*gauss((pos.x+pos.y*.32+.39+view.x*.51)*8.);
+        }
+
+        vec3 color=mix(sRGBTransferEOTF(vec4(shell,1.)).rgb,decal,mask);
         float crease=occ.x*gauss((p.x+.5)*36.)+occ.y*gauss((p.x-.5)*36.);
-        float exposure=(1.-.18*crease)*(1.-.155*occ.z)*(.965+.035*occ.w)*(1.-.085*blocked);
-        color*=vec3(exposure,pow(exposure,1.09),pow(exposure,1.21));
-        float polish=(1.-.23*blocked)*(1.-.55*occ.z)*(.84+.16*occ.w);
+        float exposure=(1.-.20*crease)*(1.-.175*occ.z)*(.90+.10*layer);
+        color*=exposure;
+        float polish=(1.-.55*occ.z)*(.84+.16*layer);
         color+=vec3(.98,1.,1.)*upper*polish*clearcoat*(1.-.948*mask);
-        // Directional narrow reflection on enamel and chased metal, strongest
-        // in motion. Keep the deep red and cobalt centres saturated.
-        float bandLight=gauss((pos.x+.41*pos.y+.15+view.x*.88+view.y*.36)*16.);
-        color+=vec3(1.,.91,.68)*bandLight*mask*(.025+.135*min(1.,length(view)*2.));
-
+        if(mask>0.){
+          float bandLight=gauss((pos.x+.41*pos.y+.15+view.x*.88+view.y*.36)*16.);
+          color+=vec3(1.,.91,.68)*bandLight*mask*(.025+.135*min(1.,length(view)*2.));
+        }
         // Feedback leaves the glyphs readable even at peak brightness.
-        float outline=1.-smoothstep(.012,.115,edge);
         float light=0.;
         if(mode>.5 && mode<1.5) light=1.1;
         else if(mode>1.5 && mode<2.5) color=mix(color,vec3(1.,.11,.018),.40);
-        else if(mode>=3.25 && mode<3.9) light=(mode-3.25)*1.7;
         else if(mode>=4. && mode<5.) {
           light=.42*(mode-4.);
           color+=vec3(.13,.082,.026)*gauss((p.x+.25*p.z+.65-1.30*(mode-4.))*7.)*(1.-.78*mask);
@@ -305,28 +343,19 @@ export function jadeBatch(capacity, atlas, brokenGeometry = null) {
           float star=gauss(v.x*87.)*gauss(v.y*10.)+gauss(v.y*87.)*gauss(v.x*10.);
           color+=(star*vec3(2.,1.9,1.2)+gauss(length(v)*7.)*vec3(.56,.29,.015))*upper;
         }
-        color=mix(color,vec3(1.,.69,.07),min(.86,light*(outline*.8+.15)*(1.-.64*mask)));
-        color+=vec3(.78,.47,.09)*light*(.15+rim);
+        if(light>0.){
+          float outline=1.-smoothstep(.012,.115,edge);
+          float rim=gauss((edge-.048)*55.);
+          color=mix(color,vec3(1.,.69,.07),min(.86,light*(outline*.8+.15)*(1.-.64*mask)));
+          color+=vec3(.78,.47,.09)*light*(.15+rim);
+        }
         #ifdef FRACTURED
-          // Fresh fractures have a satin ceramic core crossed by the
-          // same narrow brass seam and green backing as the outside.
-          if (dot(cutNormal,cutNormal) > .4) {
-            vec3 n = normalize(cutNormal);
-            float key = max(0., dot(n,vec3(-.51,.74,.44)));
-            float glint = pow(max(0.,dot(n,vec3(-.29,.4,.869))),18.);
-            float reflection = gauss(9. * (p.z + .8 * p.x - .52 * h + .42 * n.y));
-            float grazingCut = (1. - n.z) * (1. - n.z);
-            vec3 stone = mix(vec3(.014,.28,.127),vec3(.98,.826,.59),white);
-            stone = mix(stone,vec3(1.,.52,.04),band);
-            float warm = .39 + .5 * key + .19 * h + .12 * reflection;
-            color = stone * warm + vec3(.021,.057,.05) * (1. - white);
-            color += vec3(1.,.96,.79) * (glint + .21 * reflection + .32 * grazingCut);
-            color += vec3(1.,.60,.09) * (heat * .56 + .26 * band);
-          } else {
-            color += heat * vec3(.097,.055,.021) * (1. - .83 * mask);
-            color += vec3(.01,.113,.047) * (1. - smoothstep(0.,.065,h));
-          }
+          color += heat * vec3(.097,.055,.021) * (1. - .83 * mask);
+          color += vec3(.01,.113,.047) * (1. - smoothstep(0.,.065,h));
         #endif
+        // A neutral black veil, including the icon and specular highlights.
+        // Keep depth writes opaque so overlapping tiles never show through.
+        if(blocked) color=min(color,vec3(1.))*.325;
         gl_FragColor=vec4(color,1.);
         #include <colorspace_fragment>
       }

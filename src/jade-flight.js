@@ -238,7 +238,7 @@ export function tileFlights(atlas) {
     shade.material.uniforms.weight.value = .39 * focus * focus * (3 - 2 * focus);
 
     const uiActive = ui.update(rdt, onStarStamp, reduced);
-    const vfxActive = vfx.update(dt, rdt, vp, ui.allSlots(), litMask, reduced);
+    const vfxActive = vfx.update(dt, rdt, vp, ui.allSlots(), litMask, reduced, rack.length);
     const hasResonance = resonantIds.size > 0 && rack.some(tile => resonantIds.has(tile.id));
     return flying || uiActive || vfxActive || hasResonance;
   }

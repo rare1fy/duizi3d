@@ -592,56 +592,72 @@ function contactLight(scene, geometry) {
   return { start, update, clear: () => { mesh.visible = false; } };
 }
 
-function paintComboBadge(canvas, combo) {
+function paintComboBadge(canvas, combo, final) {
   const g = canvas.getContext('2d');
   const w = canvas.width, h = canvas.height;
-  g.clearRect(0, 0, w, h);
-  const label = '连击×' + combo;
-  const cx = w * 0.5, cy = h * 0.46;
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.lineJoin = 'round';
-  g.font = '900 128px "EnamelRounded", "PingFang SC", "Microsoft YaHei", sans-serif';
-  const available = w - 78;
-  const m = g.measureText(label);
-  const y = cy + ((m.actualBoundingBoxAscent || 0) - (m.actualBoundingBoxDescent || 0)) * 0.5;
-  const edge = (color, width, dy) => {
-    g.lineWidth = width;
-    g.strokeStyle = color;
-    g.strokeText(label, cx, y + dy, available);
-  };
-
-  // A raised ivory face with an inset gilt bevel over deep jade enamel.
-  const grade = combo >= 8 ? 3 : combo >= 5 ? 2 : combo >= 3 ? 1 : 0;
-  const rim = g.createLinearGradient(0, cy - 76, 0, cy + 80);
-  rim.addColorStop(0, '#fff4ab');
-  rim.addColorStop(.29, '#d98522');
-  rim.addColorStop(.49, '#fff4a2');
-  rim.addColorStop(.85, '#c97b11');
-  rim.addColorStop(1, '#694008');
-  const enamel = g.createLinearGradient(0, cy - 76, 0, cy + 72);
-  enamel.addColorStop(0, grade >= 2 ? '#36bb88' : '#18936c');
-  enamel.addColorStop(.38, '#0d6045');
-  enamel.addColorStop(1, '#002921');
-  g.shadowColor = 'rgba(10,19,7,0.55)';
-  g.shadowBlur = 12;
-  g.shadowOffsetY = 8;
-  edge('#130f02', 44, 17);
-  g.shadowColor = 'transparent';
-  edge('#866022', 44, 14);
-  edge('#031e18', 42, 11);
-  edge(rim, 46, -1);
-  edge(enamel, 37, 0);
-  edge('#00281b', 23, 3);
-  edge('#9e5e13', 13, 6);
-  edge(grade >= 2 ? '#ffdf6c' : '#f2b938', 8, 3);
-  edge('#fffdea', 2, -2);
-  const grad = g.createLinearGradient(0, cy - 53, 0, cy + 56);
-  grad.addColorStop(0, '#fffef0');
-  grad.addColorStop(.38, grade === 3 ? '#fff2ac' : '#fff7dc');
-  grad.addColorStop(1, ['#ffe1a0', '#ffcd5b', '#ffb630', '#ff9c12'][grade]);
-  g.fillStyle = grad;
-  g.fillText(label, cx, y, available);
+  const hot = final || combo >= 5;
+  const grade = final || combo >= 8 ? 3 : combo >= 5 ? 2 : combo >= 3 ? 1 : 0;
+  g.clearRect(0,0,w,h);
+  g.save();
+  g.translate(w/2,h/2-4);
+  g.rotate(-.057);
+  g.transform(1,0,-.14,1,0,0);
+  g.lineJoin='round';
+  g.textAlign='center';
+  g.textBaseline='alphabetic';
+  function enamel(text,x,y,size,max,accent) {
+    g.font='900 '+size+'px EnamelRounded,"PingFang SC","Microsoft YaHei",sans-serif';
+    const ink = g.measureText(text);
+    const base=y+((ink.actualBoundingBoxAscent ?? size*.79)-(ink.actualBoundingBoxDescent ?? 0))*.5;
+    const gold=g.createLinearGradient(0,y-size*.5,0,y+size*.5);
+    gold.addColorStop(0,'#fff8b0');
+    gold.addColorStop(.37,'#ffab22');
+    gold.addColorStop(.61,'#fff9ab');
+    gold.addColorStop(1,'#ac4604');
+    const paint=g.createLinearGradient(0,y-size*.39,0,y+size*.42);
+    paint.addColorStop(0,'#fffef3');
+    paint.addColorStop(.41,accent ? '#fff39b' : '#fff9da');
+    paint.addColorStop(.44,accent ? '#ffe563' : '#ffecab');
+    paint.addColorStop(1,accent ? (hot ? '#ff7b13' : '#ffb323') : '#ffc26a');
+    function edge(color,width,dy) {
+      g.lineWidth=width; g.strokeStyle=color;
+      g.strokeText(text,x,base+dy,max);
+    }
+    edge('#142319e8',32,12);
+    edge(gold,31,4);
+    edge(hot ? '#831e09' : '#024637',24,4);
+    edge(hot ? '#cd3309' : '#08705a',17,-1);
+    edge(hot ? '#721300' : '#002c22',9,4);
+    g.fillStyle=paint;
+    g.fillText(text,x,base,max);
+  }
+  // Flanking gilt strokes keep the centre clear at high counts.
+  const length = final || combo>=10 ? 193 : 170;
+  for(const side of [-1,1]){
+    g.save();
+    g.scale(side,1);
+    for(let i=0;i<=grade;i++){
+      const x=length-i*2,y=-15+i*16;
+      g.beginPath();
+      g.moveTo(x-8,y);
+      g.lineTo(252-i*13,y-23+i*9);
+      g.lineTo(x,y+12);
+      g.fillStyle=i===0?'#fff5a2':'#ffc33e';
+      g.lineWidth=3;
+      g.strokeStyle=hot?'#a43100':'#135642';
+      g.stroke();g.fill();
+    }
+    g.restore();
+  }
+  if(final) {
+    enamel('清盘大吉',0,0,94,372,true);
+  } else {
+    const long=combo>=10;
+    enamel('连消',long?-113:-89,2,82,151,false);
+    enamel('×',long?-6:23,3,57,42,false);
+    enamel(String(combo),108,-2,132,long?149:99,true);
+  }
+  g.restore();
 }
 
 // A single flat blade sits behind each tile. Only the most recent travel
@@ -932,7 +948,18 @@ export function createOverlayVfx(scene) {
     // Compression ejects two small fans from the joint. Keep the upper
     // fan clear of the multiplier and the middles of both faces clear
     // for the fracture lines. Speeds are measured in tile widths/sec.
-    const hasLabel = combo >= 2 && !bonus;
+    const hasLabel = isFinal || (combo >= 2 && !bonus);
+    // A single pressure wave reads through the breaking silhouettes. A
+    // delayed echo marks milestones without a permanent full-screen glow.
+    const milestone = isFinal || (!bonus && (combo === 3 || combo > 0 && combo % 5 === 0));
+    if (hasLabel) {
+      const radius = width * (isFinal ? 2.12 : 1.41 + tier * .048);
+      rings.spawn({ x:ox, y:oy, z:146, r0:width*.31, r1:radius, sy:.79,
+        color:tier>=5 ? GOLD : GOLD_HOT, life:.255, width:.068, fill:.045,
+        alpha:milestone ? .95 : .75, bright:1.32 });
+      if (milestone) rings.spawn({ x:ox, y:oy, z:146, r0:width*.83, r1:radius*1.10,
+        sy:.79, color:GOLD, life:.27, width:.034, alpha:.84, fill:0, delay:.055 });
+    }
     for (const end of [-1, 1]) {
       const lift = end > 0 && hasLabel ? .56 : 1;
       for (const side of [-1, 1]) {
@@ -996,19 +1023,20 @@ export function createOverlayVfx(scene) {
       const st = stamp;
       st.busy = true;
       st.pending = combo;
+      st.final = isFinal;
       st.first = true;
-      st.t = -(fractureDelay + .06);
-      st.life = combo >= 5 ? .424 : .395;
-      st.baseW = Math.min(vp.width * .48, width * (combo < 10 ? 1.78 : 1.97));
+      st.t = -(fractureDelay + (isFinal ? .18 : .035));
+      st.life = isFinal ? .56 : combo >= 5 ? .77 : .66;
+      st.baseW = Math.min(vp.width*.72, width*(isFinal ? 3.16 : 2.38 + tier*.065));
       st.baseH = st.baseW * st.cv.height / st.cv.width;
       st.x = clamp(ox, st.baseW * .56, vp.width - st.baseW * .56);
-      st.floor = oy + width * .85;
+      st.floor = oy + width * (isFinal ? -.28 : .66);
       st.mesh.visible = false;
     }
 
     if (combo >= 3) {
-      feverMat.uniforms.uCol.value.copy(combo >= 5 ? MINT : GOLD);
-      feverTarget = clamp((combo - 2) * .064, .10, .20);
+      feverMat.uniforms.uCol.value.copy(combo >= 5 ? AMBER : GOLD);
+      feverTarget = milestone ? .32 : .16;
       feverLevel = feverTarget;
     }
   }
@@ -1094,7 +1122,7 @@ export function createOverlayVfx(scene) {
   function resetFever() { feverTarget = 0; }
   function getFever() { return feverLevel; }
 
-  function updateStamp(rdt, vp, well) {
+  function updateStamp(rdt, vp, slots, occupied) {
     const st = stamp;
     if (!st.busy) return false;
     // The current frame's elapsed time belongs to the approaching pair.
@@ -1108,24 +1136,32 @@ export function createOverlayVfx(scene) {
       st.mesh.visible = false;
       return false;
     }
-    const rackBottom = well ? well.y + (well.boxH || well.width * 1.31) * .5 : 0;
-    // Reserve room above the recoiling edge even at the largest pop.
+    // Rise into the vacant part of the rack. Return the space immediately
+    // when another tile lands, without covering the player's next pair.
+    const well = slots?.[0];
+    const canDock = !st.final && slots?.length === 4 && occupied < 2;
+    const rackBottom = well ? well.y + well.boxH * .5 : 0;
     const ceiling = vp.height - rackBottom - 3;
-    const fit = clamp((ceiling - st.floor) / (st.baseH * 1.1), .65, 1);
+    const fit = canDock ? Math.min(1.12,well.boxH*1.22/st.baseH) :
+      clamp((ceiling - st.floor) / (st.baseH * 1.1), .84, 1);
     const h = st.baseH * fit, w = st.baseW * fit;
-    const y = Math.min(ceiling - h * .55, st.floor + h * (.57 + .11 * ease.outCubic(k)));
+    const jump = ease.outCubic(Math.min(1,k*3.5));
+    const y = canDock ? vp.height - well.y - h*.38*(1-jump)
+      : Math.min(ceiling - h*.53, st.floor + h*(.34+.32*jump+.21*k));
+    const center = canDock ? (slots[occupied].x + slots[3].x)*.5 : st.x;
     if (!st.mesh.visible) {
       // Rasterize on the accent beat, keeping the collision frame light.
-      if (st.combo !== st.pending) {
+      if (st.combo !== st.pending || st.wasFinal !== st.final) {
         st.combo = st.pending;
-        paintComboBadge(st.cv, st.combo);
+        st.wasFinal = st.final;
+        paintComboBadge(st.cv, st.combo, st.final);
         st.tex.needsUpdate = true;
       }
       st.mesh.visible = true;
-      if (st.combo >= 3) {
+      if (st.combo >= 3 || st.final) {
         for (const sign of [-1,1]) {
           padd.emit({
-            px: st.x + sign * w * .456, py: y + h * .31,
+            px: center + sign * w * .456, py: y + h * .31,
             vx: sign * w * .17, vy: h * .54, pz: 177,
             tile: TILE.flare, spin: sign * .9, rot: 0, c0: WHITE, c1: GOLD,
             s0: h * .33, s1: h * .13, delay: sign < 0 ? .016 : .053,
@@ -1134,14 +1170,14 @@ export function createOverlayVfx(scene) {
         }
       }
     }
-    const pop = 1 + .1 * (1 - Math.min(1, k * 4)) ** 2;
-    st.mesh.position.set(st.x, y, 165);
+    const pop = (.54 + .46*ease.outBack(Math.min(1,k*4))) * (1 - .14*Math.max(0,(k-.78)/.22)**2);
+    st.mesh.position.set(center, y, 165);
     st.mesh.scale.set(w * pop, h * pop, 1);
-    st.mat.opacity = Math.min(1, (1 - k) / .22);
+    st.mat.opacity = Math.min(1, .52+9*k, (1-k)/.25);
     return true;
   }
 
-  function update(dt, rdt, vp, slotAnchors, litMask = 0, reduced = prefersReducedMotion()) {
+  function update(dt, rdt, vp, slotAnchors, litMask = 0, reduced = prefersReducedMotion(), occupied = 0) {
     if (reduced) {
       const danger = dangerLevel;
       clear();
@@ -1186,7 +1222,7 @@ export function createOverlayVfx(scene) {
     // Chips keep travelling while the two cracked faces hold still.
     const chipDt = impactFrame ? Math.min(rdt, .006) : rdt;
     impactFrame = false;
-    if (updateStamp(rdt, vp, slotAnchors?.[0])) active = true;
+    if (updateStamp(rdt, vp, slotAnchors, occupied)) active = true;
     if (padd.update(burstDt)) active = true;
     if (palpha.update(chipDt)) active = true;
     if (rings.update(burstDt)) active = true;

@@ -1,5 +1,5 @@
 import { board, atlas } from './board.js';
-import { rules, createGame } from './play.js';
+import { rules, createGame, hintPair } from './play.js';
 import { load } from './modules.js';
 import { jadeFeedback } from './jade-fx.js';
 import { jadeSound } from './jade-sound.js';
@@ -11,7 +11,7 @@ const showcase = !isWeChat && typeof location !== 'undefined' && new URLSearchPa
 let stage = null;
 
 let config, game, art, lease = null, pending = 0, marks = [], markedSlots = [], bad = null;
-let prefs = { variant: 'a', number: 1, marker: '', skin: 'enamel', background: 'background-1', sound: true, ambience: true, haptics: true };
+let prefs = { variant: 'a', number: 1, marker: '', skin: 'enamel', background: 'background-1', sound: true, ambience: true, voice: true, haptics: true };
 if (!showcase) {
   const saved = storage.get('jade-table-v3');
   const legacy = storage.get('jade-table-v2') || storage.get('jade-table-v1');
@@ -63,6 +63,7 @@ function start() {
   effects.clear();
   sound.clear(true);
   sound.setEnabled(prefs.sound);
+  sound.setVoice(prefs.voice);
   sound.setAmbience(prefs.ambience);
   setHapticsEnabled(prefs.haptics !== false);
   stage.setHome(false);
@@ -71,6 +72,7 @@ function start() {
   if (lease) { lease.release(); lease = null; }
 
   game = createGame(config, prefs.number, { marker: prefs.marker, skin: prefs.skin });
+  pending = 0;
   stage.frame(game.tiles);
   stage.setTheme(prefs.background);
   marks = [];
@@ -119,8 +121,7 @@ function refresh() {
   }
   if (!game || !stage) return;
   const state = game.session.getState();
-  // Always gracefully recess blocked tiles so multi-layer stacks read crisply on mobile screens
-  stage.sync(game, state, marks, bad, true);
+  stage.sync(game, state, marks, bad);
 
   const rackTiles = [];
   let litMask = 0;
@@ -146,6 +147,11 @@ function refresh() {
   });
 }
 
+function blockedMessage(result) {
+  const above = result.rejection?.blockReason === 'above';
+  return above ? '这张牌被压住了，先移开上面的牌' : '左右被夹住了，先移开一侧的牌';
+}
+
 function act(id) {
   const before = game.session.getState();
   if (stage.isHome() || stage.ui.getModal() || before.status !== 'playing') return;
@@ -159,7 +165,7 @@ function act(id) {
     bad = id;
     sound.playBlocked(stage.screen(id)?.x);
     haptic('light');
-    stage.ui.showToast('先移走亮起阻挡它的牌', 1.4);
+    stage.ui.showToast(blockedMessage(move), 1.25);
     const current = game;
     setTimeout(() => {
       if (game === current && bad === id) {
@@ -168,6 +174,7 @@ function act(id) {
       }
     }, 520);
   } else {
+    pending = 0;
     if (prefs.number <= 2) stage.ui.dismissIntro();
     stage.ui.showToast('');
   }
@@ -208,8 +215,14 @@ function ending() {
     return;
   }
 
-  sound.playWinFanfare();
+  sound.playWinFanfare(true);
   const stars = state.maxComboCount >= 3 || state.elapsedMs <= Math.max(8000, game.tiles.length * 1450) ? 3 : 2;
+  if (isRecord) stage.clock.after(1.03, () => {
+    if (stage.ui.getModal()==='win') {
+      sound.playRecord();
+      haptic('medium');
+    }
+  }, true);
   stage.ui.openWin({
     title: copy.titleText || '清盘大吉',
     message: copy.messageText || '行云流水，一气呵成',
@@ -236,6 +249,7 @@ function openSettingsSheet() {
     background: prefs.background,
     sound: prefs.sound,
     ambience: prefs.ambience,
+    voice: prefs.voice,
     haptics: prefs.haptics !== false,
     skins,
     backgrounds,
@@ -306,11 +320,13 @@ async function handleAction(actionId, x) {
   }
   if (actionId === 'hint') {
     if (!game) return;
-    const all = game.hint();
-    const hint = all[pending++ % all.length];
+    const hint = hintPair(game.hint(), game.session.getState(), pending++);
     marks = hint?.boardTileIds || [];
     markedSlots = hint?.stashTileIds || [];
     if (hint) {
+      bad = null;
+      stage.setRackResonance(null);
+      stage.ui.showToast('');
       sound.play('ring', { gain: .9, pitch: 1.12 });
     } else {
       stage.ui.showToast('暂无可行对子，可试试洗牌');
@@ -413,13 +429,14 @@ async function handleAction(actionId, x) {
       skins: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'tile'),
       backgrounds: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'background'),
     });
-  } else if (actionId === 'set:sound' || actionId === 'set:ambience' || actionId === 'set:haptics') {
+  } else if (['set:sound','set:ambience','set:haptics','set:voice'].includes(actionId)) {
     // Feedback switches apply immediately, even when resuming the current hand.
     const key = actionId.slice(4);
     const enabled = !draft[key];
     prefs[key] = enabled;
     stage.ui.updateSettingsDraft({ [key]: enabled });
     if (key === 'sound') sound.setEnabled(enabled);
+    else if (key === 'voice') sound.setVoice(enabled);
     else if (key === 'ambience') sound.setAmbience(enabled);
     else setHapticsEnabled(enabled);
     save();
@@ -451,7 +468,7 @@ async function boot() {
         refresh();
       } else {
         sound.playBlocked(stage.screen(id)?.x);
-        stage.ui.showToast('先移开阻挡这张牌的邻牌', 1.3);
+        stage.ui.showToast(blockedMessage(result), 1.25);
       }
       return result.accepted;
     },
@@ -499,6 +516,7 @@ async function boot() {
   if (showcase) start();
   else {
     sound.setEnabled(prefs.sound);
+    sound.setVoice(prefs.voice);
     sound.setAmbience(prefs.ambience);
     enterCourt();
   }

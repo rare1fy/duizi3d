@@ -1,8 +1,9 @@
 import { clamp, ease } from './jade-clock.js';
 
 // Coordinates are shared by the painting, the touch targets and the star effects.
-const heights = { settings: 532, win: 348, lost: 262 };
-const stars = [[113, 99, 25], [176, 93, 29], [239, 99, 25]];
+const heights = { settings: 532, win: 455, lost: 262 };
+export const victoryBeats = [.28, .51, .76];
+export const scoreText = score => String(Math.round(score * 10) / 10);
 const gold = ['#fff9c2', '#ffce63', '#aa580e', '#ffd978', '#ffefae', '#bb610f'];
 const cream = ['#fffef3', '#fff7e5', '#ffedcb', '#eac089'];
 const emerald = ['#29b099', '#098574', '#036557', '#014338'];
@@ -188,36 +189,135 @@ function panel(g, width, h, title) {
       rect(g, x - 2.5, y - 1, 5, 1, 1, '#8a420a');
     }
   }
-  titlePlaque(g, title, width);
+  if (title) titlePlaque(g, title, width);
 }
 
-function star(g, x, y, r, filled, scale) {
+function sparkle(g, x, y, radius) {
   g.save();
   g.translate(x, y);
-  g.scale(scale, scale);
+  g.scale(radius, radius);
+  g.fillStyle = '#fffde5';
   g.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const a = (i * Math.PI) / 5;
-    const radius = i % 2 ? r * 0.53 : r;
-    g.lineTo(Math.sin(a) * radius, -Math.cos(a) * radius);
+  g.moveTo(1, 0);
+  for (let i = 0; i < 4; i++) {
+    g.quadraticCurveTo(.12, .12, 0, 1);
+    g.rotate(Math.PI / 2);
   }
-  g.closePath();
-  g.lineJoin = 'round';
-  g.lineWidth = 5;
-  g.strokeStyle = filled ? '#a65008' : '#2b7468';
-  g.stroke();
-  g.lineWidth = 2.5;
-  g.strokeStyle = filled ? '#fff1a1' : '#033930';
-  g.stroke();
-  g.fillStyle = filled ? gradient(g, -r, r * 2, ['#fffbe1', '#ffdf40', '#ff8b00']) : '#052d27';
   g.fill();
-  if (filled) {
-    g.fillStyle = '#fffcdd';
+  g.restore();
+}
+
+// Work in a 40-unit mould and bevel each facet around its own inner fold.
+const points = Array.from({ length: 10 }, (_, i) => {
+  const a = Math.PI * i / 5, radius = i % 2 ? 22 : 40;
+  return [Math.sin(a) * radius, -Math.cos(a) * radius];
+});
+
+function gem(g, filled) {
+  const layer = (dy, stroke, fill, edge) => {
     g.beginPath();
-    g.moveTo(0, -r + 2);
-    g.lineTo(0, 0);
-    g.lineTo(-r * 0.29, -r * 0.38);
+    for (const [x, y] of points) g.lineTo(x, y + dy);
+    g.closePath();
+    g.lineWidth = stroke;
+    g.strokeStyle = edge;
+    g.stroke();
+    g.fillStyle = fill;
     g.fill();
+  };
+  g.lineJoin = 'round';
+  if (!filled) {
+    layer(2, 10, '#03382c', '#249680');
+    layer(0, 8, gradient(g, -40, 80, ['#001d18', '#064136']), '#003329');
+    return;
+  }
+  layer(6, 9, '#8e3204', '#762e05');
+  layer(4, 8, '#ffb20c', gradient(g, -38, 68, ['#ffe180', '#ae4500', '#f59809']));
+  layer(0, 9, '#ffbf20', gradient(g, -40, 75, ['#fffcd9', '#fff8b7', '#ffa217', '#ffec80']));
+  layer(0, 4, gradient(g, -36, 65, ['#fff6a4', '#ffce26', '#f7870a']), '#e89810');
+  const facets = ['#fff5a58f','#fff6ad85','#ed790793','#fff27757','#ef740388',
+    '#fff5a339','#b939043b','#fff8c475','#fff8cb80','#fffbdcce'];
+  for (let i = 0; i < 10; i++) {
+    g.beginPath();
+    g.moveTo(-2, -3);
+    g.lineTo(...points[i]);
+    g.lineTo(...points[(i + 1) % 10]);
+    g.fillStyle = facets[i];
+    g.fill();
+  }
+  sparkle(g, -14, -14, 7);
+}
+
+function stampStar(g, d, i, x, y, radius) {
+  const lead = clamp((d.elapsed - victoryBeats[i] + .118) / .118, 0, 1);
+  const landed = i < d.stampedStars;
+  const rebound = landed ? d.starAnims[i] : 0;
+  const tilt = (i - 1) * .17;
+  g.save();
+  g.translate(x, y);
+  g.scale(radius / 40, radius / 40);
+  g.rotate(tilt);
+  gem(g, false);
+  if (i < d.stars && (landed || lead > 0)) {
+    const t = landed ? 1 : lead;
+    const spring = Math.cos(rebound * 9.4) * (1 - rebound) ** 3;
+    g.globalAlpha *= Math.min(1, t * 1.8);
+    g.translate(0, -(i === 1 ? 9 : 19) * (1 - t * t) + spring * 3);
+    g.rotate((1 - t) * (i === 0 ? .45 : -.45));
+    const size = 1 + (i === 1 ? .26 : .4) * (1 - t * t) - .11 * spring;
+    g.scale(size, size);
+    gem(g, true);
+    const flash = clamp((d.elapsed - victoryBeats[i]) / .38, 0, 1);
+    if (flash > 0 && flash < 1) {
+      const shine = Math.sin(Math.PI * flash);
+      sparkle(g, 21, -16, 15 * shine);
+      sparkle(g, -24, 22, 7 * shine);
+    }
+  }
+  g.restore();
+}
+
+function scoreCard(g, d, x, y, w) {
+  g.save();
+  const rise = ease.outCubic(clamp((d.elapsed - .18) / .24, 0, 1));
+  g.globalAlpha *= rise;
+  g.translate(x, y + (1 - rise) * 12);
+  rect(g, 0, 4, w, 116, 16, '#001f19');
+  rect(g, 0, 0, w, 116, 16, gold);
+  rect(g, 2, 2, w - 4, 112, 14, ['#fff9da', '#ffe8aa', '#ecc57d']);
+  rect(g, 4, 4, w - 8, 108, 12, ['#fffff1', '#fff2cc', '#ffdda0']);
+  const center = w * .5;
+  for (const sign of [-1, 1]) {
+    rect(g, center + sign * 55 - 13, 18, 26, 1, .5, '#c48831');
+    rect(g, center + sign * 72 - 2, 16.5, 4, 4, 2, '#bd8024');
+  }
+  text(g, '脑力积分', center, 19, 15, '#804717', 80);
+  const settle = clamp((d.elapsed - .89) / .24, 0, 1);
+  const size = 42 + 5 * Math.sin(settle * Math.PI);
+  const points = scoreText(d.rollScore);
+  text(g, points, center, 52, size, '#bc792a', w - 128);
+  text(g, points, center, 50, size, gradient(g, 30, 37, ['#068977', '#004a3e']), w - 128);
+  rect(g, 8, 78, w - 16, 30, 8, ['#b7681c22', '#fffef15e']);
+  rect(g, center - .5, 83, 1, 20, .5, '#bc7f3e77');
+  for (const [cx, label, value] of [
+    [w * .25 + 3, '最高连击', '×' + d.maxCombo],
+    [w * .75 - 3, '通关用时', (d.elapsedMs / 1000).toFixed(1) + 's'],
+  ]) {
+    text(g, label, cx - 29, 93, 13, '#85511a', 54);
+    text(g, value, cx + 30, 93, 17, '#053f38', w * .25 - 12);
+  }
+  if (d.isRecord && d.elapsed > .95) {
+    const t = clamp((d.elapsed - .95) / .115, 0, 1);
+    const size = 1 + .3 * (1 - t * t);
+    g.save();
+    g.globalAlpha *= Math.min(1, t * 1.75);
+    g.translate(w - 36, 38);
+    g.rotate(-.18);
+    g.scale(size, size);
+    rect(g, -30, -12, 60, 27, 7, '#ac340d');
+    rect(g, -28.5, -10.5, 57, 24, 5.5, '#ffeba9');
+    rect(g, -27.2, -9.2, 54.4, 21.4, 4.2, red);
+    text(g, '新纪录', 0, 1, 14, '#fffae0', 46);
+    g.restore();
   }
   g.restore();
 }
@@ -226,12 +326,21 @@ export function createDialogs(state, layout, hitZones) {
   // Use two columns in a short landscape viewport so the smaller labels and
   // controls remain readable. The same scale applies to both axes and touches.
   const wide = state.modal === 'settings' && layout.H < 540 && layout.W > layout.H * 1.4;
-  const width = wide ? 674 : 352;
-  const height = wide ? 344 : heights[state.modal];
+  const split = state.modal === 'win' && layout.H < 535 && layout.W > layout.H * 1.36;
+  const width = wide ? 674 : split ? 594 : 352;
+  const height = wide ? 344 : split ? 306 : heights[state.modal];
+  const starX = split ? 153 : 176;
+  const stars = [[starX - 85, 126, 34], [starX, 117, 42], [starX + 85, 126, 34]];
+  // Fit against the final footprint so the panel can unfold without
+  // rescaling the score, the title or the star impacts on short screens.
+  const unfold = state.modal === 'win' && state.winData
+    ? ease.inOutCubic(clamp((state.winData.elapsed - .84) / .29, 0, 1)) : 1;
+  const folded = (1 - unfold) * (split ? 86 : 111);
+  const panelHeight = height - folded;
   const fit = Math.min((layout.W - 22) / width, (layout.H - 28) / height, 1.24);
   const scale = Math.min(fit * ease.outBack(clamp(state.modalAnim, 0, 1)), (layout.W - 4) / width, (layout.H - 4) / height);
   const left = (layout.W - width * scale) / 2;
-  const top = (layout.H - height * scale) / 2;
+  const top = (layout.H - height * scale) / 2 + folded * .23 * scale;
 
   function touch(id, x, y, w, h) {
     hitZones.push({ id, x: left + scale * x, y: top + scale * y, w: w * scale, h: h * scale });
@@ -247,7 +356,7 @@ export function createDialogs(state, layout, hitZones) {
     g.scale(scale, scale);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    panel(g, width, height, title);
+    panel(g, width, panelHeight, title);
   }
 
   function button(g, id, label, x, y, w, h, paint = cream, size = 15) {
@@ -301,10 +410,14 @@ export function createDialogs(state, layout, hitZones) {
     heading('选择牌谱', wide ? 202 : 347, secondColumn);
     const variants = ['a', 'b', 'c', 'd'].map(id => ({ id, displayName: id.toUpperCase() }));
     choices(variants, wide ? 221 : 362, 'set:var:', d.variant, 4, secondColumn);
-    for (const [key, label, x, w] of [['sound', '声音', 25, 88], ['ambience', '环境音', 119, 114], ['haptics', '震动', 239, 88]]) {
-      const muted = key === 'ambience' && d.ambience && !d.sound;
-      const status = muted ? '暂停' : d[key] ? '开' : '关';
-      button(g, 'set:' + key, label + '  ' + status, x, wide ? 221 : 408, w, 37, d[key] && !muted ? emerald : cream);
+    for (const [key, label, x, w] of [
+      ['sound', '声音', 25, 63], ['ambience', '环境音', 94, 91],
+      ['voice', '报牌', 191, 67], ['haptics', '震动', 264, 63],
+    ]) {
+      const enabled = key === 'voice' ? d.voice !== false : d[key];
+      const muted = (key === 'ambience' || key === 'voice') && enabled && !d.sound;
+      const status = muted ? '暂停' : enabled ? '开' : '关';
+      button(g, 'set:' + key, label + ' ' + status, x, wide ? 221 : 408, w, 37, enabled && !muted ? emerald : cream, 14);
     }
     if (!state.home) button(g, 'set:home', '主界面', width / 2 - 151, height - 72, 74, 45, cream, 15);
     button(g, 'set:cancel', state.home ? '返回' : '继续本局', width / 2 - (state.home ? 151 : 71), height - 72, state.home ? 124 : 98, 45, cream, 16);
@@ -314,31 +427,66 @@ export function createDialogs(state, layout, hitZones) {
 
   function paintWinModal(g) {
     const d = state.winData;
-    start(g, d.title || '清盘大吉');
-    stars.forEach(([x, y, r], i) => {
-      const filled = i < d.stars && i < d.stampedStars;
-      star(g, x, y, r, filled, filled ? ease.outBack(d.starAnims[i]) : 1);
-    });
-    if (d.isRecord) {
-      rect(g, 270, 77, 58, 23, 10, ['#fffbb9', '#ffca44', '#ffad17']);
-      text(g, '新纪录', 299, 88.5, 13, '#703802', 46);
+    start(g, null);
+    // Rays stay inside the felt inset. All motion ends at the last glint.
+    g.save();
+    rect(g, 11, 38, width - 22, panelHeight - 56, 14, '#00000000');
+    g.clip();
+    g.translate(starX, 119);
+    const t = Math.min(1, d.elapsed / 1.58);
+    const light = g.createRadialGradient(0, 0, 4, 0, 0, 145);
+    light.addColorStop(0, '#fff59573');
+    light.addColorStop(.46, '#fff38c29');
+    light.addColorStop(1, '#ffdc5b00');
+    g.fillStyle = light;
+    g.rotate(.34 * ease.outCubic(t));
+    for (let i = 0; i < 22; i++) {
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(-9, -150);
+      g.lineTo(10, -150);
+      g.fill();
+      g.rotate(Math.PI / 11);
     }
-    text(g, d.message || '', 176, 139, 14, '#fff2cd', 302);
-    rect(g, 25, 159, 302, 66, 12, ['#012b24', '#0e6050']);
-    const stats = [
-      ['脑力积分', String(Math.round(d.rollScore))],
-      ['最高连击', '×' + d.maxCombo],
-      ['通关用时', (d.elapsedMs / 1000).toFixed(1) + 's'],
-    ];
-    stats.forEach(([name, value], i) => {
-      const x = 76 + i * 100;
-      if (i) rect(g, x - 50, 174, 1, 36, 1, '#ffe8ab66');
-      text(g, name, x, 178, 13, '#f4ce85', 85);
-      text(g, value, x, 205, 22, '#fff5ce', 90);
-    });
-    button(g, 'modal:next', '进入下一关', 51, 238, 250, 45, red, 19);
-    button(g, 'modal:replay', '重玩本关', 51, 289, 121, 34, cream, 15);
-    button(g, 'modal:home', '主界面', 180, 289, 121, 34, cream, 15);
+    g.restore();
+    g.save();
+    g.translate(width / 2, 32);
+    g.scale(1.26, 1.26);
+    ruyiPlaque(g);
+    const title = d.title || '清盘大吉';
+    text(g, title, 0, 2.5, 27, '#00271e', 130);
+    text(g, title, 0, 0, 27, gradient(g, -13, 26, ['#fffef2', '#ffefc0', '#ffba31']), 130);
+    g.restore();
+    stars.forEach(([x, y, r], i) => stampStar(g, d, i, x, y, r));
+    text(g, d.message || '', starX, split ? 182 : 177, 14, '#fff4cf', split ? 265 : 302);
+    scoreCard(g, d, split ? 299 : 25, split ? 73 : 197, split ? 270 : 302);
+    const drop = clamp((d.elapsed - 1.08) / .28, 0, 1);
+    if (drop > 0) {
+      // Use the same settling coordinates for the caps and the tap rectangles.
+      const y = (split ? 221 : 330) - 16 * (1 - ease.outBack(drop));
+      const x = split ? 25 : 41;
+      g.save();
+      g.globalAlpha *= Math.min(1, drop * 3);
+      button(g, 'modal:next', '进入下一关', x, y, 270, 51, red, 22);
+      const gleam = clamp((d.elapsed - 1.25) / .33, 0, 1);
+      if (gleam > 0 && gleam < 1) {
+        g.save();
+        rect(g, x + 2, y + 2, 266, 44, 13, '#00000000');
+        g.clip();
+        const edge = x - 40 + gleam * 355;
+        const beam = g.createLinearGradient(edge - 26, y, edge + 20, y + 16);
+        beam.addColorStop(0, '#fff9dd00');
+        beam.addColorStop(.57, '#fff9dd6b');
+        beam.addColorStop(1, '#fff9dd00');
+        g.fillStyle = beam;
+        g.fillRect(x, y, 270, 51);
+        g.restore();
+      }
+      const sy = split ? y : y + 59;
+      button(g, 'modal:replay', '重玩本关', split ? 306 : 41, sy, 130, split ? 51 : 38, cream, 16);
+      button(g, 'modal:home', '主界面', split ? 443 : 181, sy, split ? 126 : 130, split ? 51 : 38, cream, 16);
+      g.restore();
+    }
     g.restore();
   }
 

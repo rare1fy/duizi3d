@@ -3,6 +3,7 @@ import { rackDuration } from './jade-flight.js';
 import { planPair } from './jade-pair.js';
 import { clamp, haptic } from './jade-clock.js';
 import { prefersReducedMotion } from './platform.js';
+import { callFor } from './jade-calls.js';
 
 export function jadeFeedback(sound) {
   const arrivals = new Set();
@@ -37,6 +38,7 @@ export function jadeFeedback(sound) {
         arrivals.delete(event.secondTile.id);
         const delay = animate ? index * 250 : 0;
         const combo = event.comboCount;
+        const call = !index ? callFor(game.faceName(event.secondTile)) : null;
         const isFinal = isWin && index === pairs.length - 1;
         const p = left && right ? planPair(left, right, field, index, combo, isFinal) : null;
         if (!index) {
@@ -47,9 +49,9 @@ export function jadeFeedback(sound) {
         const credit = index === pairs.length - 1 && animate && p;
         if (credit) stage.ui.holdScore(result.state.score);
         const fireImpact = () => {
-          if (credit) stage.ui.creditScore(result.state.score);
+          if (animate && p) stage.ui.creditScore(event.score,event.scoreDelta);
           const fractureDelay = animate && p ? p.hold / 1000 : .034;
-          sound.playPairImpact({ x: p?.x, combo, bonus: index > 0, isFinal, fractureDelay });
+          sound.playPairImpact({ x: p?.x, combo, bonus: index > 0, isFinal, fractureDelay, call });
           haptic(isFinal || combo >= 4 ? 'heavy' : 'medium');
           if (animate && p) {
             const curVp = stage.viewport();
@@ -57,7 +59,7 @@ export function jadeFeedback(sound) {
             stage.boardImpact(p.x, p.y, combo, isFinal, fractureDelay);
             // Give the shards time to clear the centre before the score flies out.
             const dst = stage.ui.scoreTarget();
-            const orbCount = clamp(combo, 1, 4);
+            const orbCount = clamp(Math.ceil(combo/2), 1, 3);
             stage.clock.after(fractureDelay + .16, () => {
               stage.vfx.spawnScoreOrbs(p.x, p.y, dst.x, dst.y, curVp, orbCount, () => stage.ui.pulseScore());
             }, true);
@@ -65,7 +67,7 @@ export function jadeFeedback(sound) {
               stage.vfx.reliefPulse(stage.ui.allSlots(), curVp);
             }
             if (isFinal) {
-              stage.clock.after(fractureDelay + .25, () => stage.vfx.victoryFountain(stage.viewport()), true);
+              stage.clock.after(fractureDelay + .21, () => stage.vfx.victoryFountain(stage.viewport()), true);
             }
           } else {
             stage.ui.pulseScore();
@@ -83,7 +85,7 @@ export function jadeFeedback(sound) {
           fireImpact();
         }
       }
-      return animate ? finishMs + (isWin ? 465 : 112) : 120;
+      return animate ? finishMs + (isWin ? 385 : 112) : isWin ? 620 : 120;
     }
 
     const stored = result.state.stashTiles.find(

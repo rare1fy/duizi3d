@@ -3,6 +3,25 @@ import {load} from './modules.js';
 export const rules=load('types9.ts').MAIN_LEVEL_SESSION_RULES;
 export const layout=load('layout-config.ts').VITA_LAYOUT_CONFIG;
 export const view=load('layout-view-config.ts').VITA_LAYOUT_VIEW_CONFIG;
+
+// A hint contains the matching pair first, then any tiles that must be
+// moved to free it. Never present the prerequisites as additional matches.
+export function hintPair(candidates, state, cursor) {
+  const legal = new Set(state.clickableTileIds);
+  const pairs = [], ready = [], visited = new Set();
+  for (const entry of candidates) {
+    const stashTileIds = entry.stashTileIds;
+    const boardTileIds = entry.boardTileIds.slice(0, 2 - stashTileIds.length);
+    const key = [...boardTileIds, ...stashTileIds].join('/');
+    if (visited.has(key) || boardTileIds.length + stashTileIds.length !== 2) continue;
+    visited.add(key);
+    const pair = { boardTileIds, stashTileIds };
+    pairs.push(pair);
+    if (boardTileIds.every(id => legal.has(id))) ready.push(pair);
+  }
+  const pool = ready.length ? ready : pairs;
+  return pool.length ? pool[cursor % pool.length] : null;
+}
 const special=load('special-tiles.ts'),covered=load('covered-tiles.ts'),face=load('tile-face-resource-config.ts');
 // Preserve the actual pair identities while assigning the new skin. Give
 // the introductory boards a consistent, recognizable deal. Later levels
