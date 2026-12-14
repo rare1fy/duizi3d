@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { clamp, lerp, ease, rand } from './jade-clock.js';
 import { advancePair, isSlam } from './jade-pair.js';
+import { createEdgePulse, edgeTravel } from './jade-edge.js';
 import { createOffscreenCanvas, prefersReducedMotion } from './platform.js';
 
 const TAU = Math.PI * 2;
@@ -433,13 +434,13 @@ class FlakePool {
     this._c = new THREE.Color();
   }
 
-  spawn({ x, y, z = 0, vx, vy, vz = 0, size, color, life, grav = 420, drag = 1.6, floorY = null }) {
+  spawn({ x, y, z = 0, vx, vy, vz = 0, size, color, life, grav = 420, drag = 1.6, floorY = null, delay = 0 }) {
     if (this.list.length >= this.max) this.list.shift();
     this.list.push({
       x, y, z, vx, vy, vz,
       rx: rand(0, TAU), ry: rand(0, TAU), rz: rand(0, TAU),
       wx: rand(-11, 11), wy: rand(-14, 14), wz: rand(-10, 10),
-      size, col: color.clone(), t: 0, life, grav, drag, floorY, phase: rand(0, TAU),
+      size, col: color.clone(), t: -delay, life, grav, drag, floorY, phase: rand(0, TAU),
     });
   }
 
@@ -448,18 +449,20 @@ class FlakePool {
     for (let i = arr.length - 1; i >= 0; i--) {
       const d = arr[i];
       d.t += dt;
+      if (d.t < 0) continue;
       if (d.t >= d.life) {
         arr[i] = arr[arr.length - 1];
         arr.pop();
         continue;
       }
-      const dr = Math.exp(-d.drag * dt);
+      const step = Math.min(dt, d.t);
+      const dr = Math.exp(-d.drag * step);
       d.vx *= dr;
-      d.vy = d.vy * dr - d.grav * dt;
+      d.vy = d.vy * dr - d.grav * step;
       d.vz *= dr;
-      d.x += d.vx * dt;
-      d.y += d.vy * dt;
-      d.z += d.vz * dt;
+      d.x += d.vx * step;
+      d.y += d.vy * step;
+      d.z += d.vz * step;
       if (d.floorY != null && d.y < d.floorY) {
         d.y = d.floorY;
         if (d.vy < 0) {
@@ -470,12 +473,14 @@ class FlakePool {
           d.wy *= 0.6;
         }
       }
-      d.rx += d.wx * dt;
-      d.ry += d.wy * dt;
-      d.rz += d.wz * dt;
+      d.rx += d.wx * step;
+      d.ry += d.wy * step;
+      d.rz += d.wz * step;
     }
+    let visible = 0;
     for (let i = 0; i < arr.length; i++) {
       const d = arr[i];
+      if (d.t < 0) continue;
       const k = d.t / d.life;
       const scale = d.size * Math.min(1, (1 - k) / .48);
       this._p.set(d.x, d.y, d.z);
@@ -483,13 +488,13 @@ class FlakePool {
       this._q.setFromEuler(this._e);
       this._s.setScalar(scale);
       this._m4.compose(this._p, this._q, this._s);
-      this.mesh.setMatrixAt(i, this._m4);
+      this.mesh.setMatrixAt(visible, this._m4);
       const glint = 0.78 + 0.55 * Math.abs(Math.sin(d.ry * 1.4 + d.phase));
       this._c.copy(d.col).multiplyScalar(glint);
-      this.mesh.setColorAt(i, this._c);
+      this.mesh.setColorAt(visible++, this._c);
     }
-    this.mesh.count = arr.length;
-    if (arr.length > 0) {
+    this.mesh.count = visible;
+    if (visible > 0) {
       this.mesh.instanceMatrix.needsUpdate = true;
       this.mesh.instanceColor.needsUpdate = true;
     }
@@ -503,37 +508,27 @@ class FlakePool {
 }
 
 
-// Slot glow & fever edge aura shader
+// Slot glow
 const GLOW_QUAD_FS = `
 uniform vec3 uCol;
 uniform float uAlpha;
-uniform float uMode;
 uniform float uPulse;
 varying vec2 vUv;
 void main() {
   vec2 p = vUv * 2. - 1.;
-  if (uMode < .5) {
-    // Follow the rounded shape of the well. Start on its lower lip, then
-    // trace around both brass rails and meet on the opposite side.
-    vec2 q = abs(p) - vec2(.62, .65);
-    float d = length(max(q, 0.)) + min(max(q.x, q.y), 0.) - .15;
-    if (abs(d) > .21) discard;
-    float rim = 1. - smoothstep(.004, .016 + fwidth(d), abs(d));
-    float halo = exp(-17. * abs(d));
-    float along = atan(abs(p.x), -p.y) * .31831;
-    float head = 1. - smoothstep(0., .28, abs(along - uPulse));
-    vec3 col = mix(uCol, vec3(1., .99, .81), rim * (.45 + head * .55));
-    float a = (rim * .67 + halo * (.33 + .46 * head)) * uAlpha;
-    gl_FragColor = vec4(col, min(1., a));
-    #include <colorspace_fragment>
-  } else {
-    float edge = max(abs(p.x), abs(p.y));
-    float frame = smoothstep(.79, 1., edge);
-    float corner = smoothstep(.91, 1.38, length(p));
-    float a = (frame * .52 + corner * .42) * uAlpha;
-    if (a < .002) discard;
-    gl_FragColor = vec4(uCol, a);
-  }
+  // Follow the rounded shape of the well. Start on its lower lip, then
+  // trace around both brass rails and meet on the opposite side.
+  vec2 q = abs(p) - vec2(.62, .65);
+  float d = length(max(q, 0.)) + min(max(q.x, q.y), 0.) - .15;
+  if (abs(d) > .21) discard;
+  float rim = 1. - smoothstep(.004, .016 + fwidth(d), abs(d));
+  float halo = exp(-17. * abs(d));
+  float along = atan(abs(p.x), -p.y) * .31831;
+  float head = 1. - smoothstep(0., .28, abs(along - uPulse));
+  vec3 col = mix(uCol, vec3(1., .99, .81), rim * (.45 + head * .55));
+  float a = (rim * .67 + halo * (.33 + .46 * head)) * uAlpha;
+  gl_FragColor = vec4(col, min(1., a));
+  #include <colorspace_fragment>
 }
 `;
 
@@ -609,11 +604,11 @@ function contactLight(scene, geometry) {
   return { start, update, clear: () => { mesh.visible = false; } };
 }
 
-function paintComboBadge(canvas, combo, final) {
+function paintComboBadge(canvas, combo, final, rescue) {
   const g = canvas.getContext('2d');
   const w = canvas.width, h = canvas.height;
-  const hot = final || combo >= 5;
-  const grade = final || combo >= 8 ? 3 : combo >= 5 ? 2 : combo >= 3 ? 1 : 0;
+  const hot = final || (!rescue && combo >= 5);
+  const grade = final || rescue || combo >= 8 ? 3 : combo >= 5 ? 2 : combo >= 3 ? 1 : 0;
   g.clearRect(0,0,w,h);
   g.save();
   g.translate(w/2,h/2-4);
@@ -649,7 +644,7 @@ function paintComboBadge(canvas, combo, final) {
     g.fillText(text,x,base,max);
   }
   // Flanking gilt strokes keep the centre clear at high counts.
-  const length = final || combo>=10 ? 193 : 170;
+  const length = final || rescue || combo>=10 ? 193 : 170;
   for(const side of [-1,1]){
     g.save();
     g.scale(side,1);
@@ -666,8 +661,8 @@ function paintComboBadge(canvas, combo, final) {
     }
     g.restore();
   }
-  if(final) {
-    enamel('清盘大吉',0,0,94,372,true);
+  if(final || rescue) {
+    enamel(final ? '清盘大吉' : '妙手解围',0,0,94,372,true);
   } else {
     const long=combo>=10;
     enamel('连消',long?-113:-89,2,82,151,false);
@@ -801,7 +796,7 @@ export function createOverlayVfx(scene) {
   let impactFrame = false;
   for (let i = 0; i < 4; i++) {
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uCol: { value: new THREE.Color(0xffb554) }, uAlpha: { value: 0 }, uMode: { value: 0 }, uPulse: { value: 0 } },
+      uniforms: { uCol: { value: new THREE.Color(0xffb554) }, uAlpha: { value: 0 }, uPulse: { value: 0 } },
       vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
       fragmentShader: GLOW_QUAD_FS,
       transparent: true,
@@ -816,20 +811,7 @@ export function createOverlayVfx(scene) {
     slotGlows.push({ mesh, mat, flash: 0, flashCol: GOLD_HOT.clone(), signal: 0, age: 0 });
   }
 
-  const feverMat = new THREE.ShaderMaterial({
-    uniforms: { uCol: { value: new THREE.Color(0xf6c45a) }, uAlpha: { value: 0 }, uMode: { value: 1 }, uPulse: { value: 0 } },
-    vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-    fragmentShader: GLOW_QUAD_FS,
-    transparent: true,
-    depthTest: false,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const feverMesh = new THREE.Mesh(quadGeo, feverMat);
-  feverMesh.visible = false;
-  feverMesh.renderOrder = 25;
-  feverMesh.frustumCulled = false;
-  scene.add(feverMesh);
+  const edge = createEdgePulse(scene);
 
   function makeStamp() {
     const cv = createOffscreenCanvas(536, 216);
@@ -853,9 +835,6 @@ export function createOverlayVfx(scene) {
   const orbs = [];
 
   let dangerLevel = 0;
-  let feverLevel = 0;
-  let feverTarget = 0;
-
 
   function toOrtho(x, y, vp) {
     return { ox: x, oy: vp.height - y };
@@ -988,24 +967,74 @@ export function createOverlayVfx(scene) {
     }
   }
 
-  function pairImpact(x, y, width, combo, bonus, vp, isFinal, fractureDelay, gap=0) {
+  function edgeBurst(vp, contactY, combo, rescue, final) {
+    const rank = final ? 4 : rescue ? 2 : clamp(Math.floor(combo / 5), 1, 4);
+    const unit = Math.min(vp.width, vp.height);
+    // A rescue lifts the light from the foot of the table into the rack.
+    const strike = rescue ? 0 : contactY;
+    edge.start(rank, rescue, final, strike / vp.height);
+    const accent = rescue || rank === 1 ? MINT : final || rank === 2 ? GOLD : AMBER;
+    const count = Math.round((5 + rank * 2) * Math.min(1, .56 * vp.height / unit));
+    for (const side of [-1, 1]) {
+      const x = side < 0 ? vp.width : 0;
+      for (let i = 0; i < count; i++) {
+        const y = vp.height * (i + rand(.15, .85)) / count;
+        const wave = edgeTravel * Math.abs(y - strike) / unit;
+        const delay = wave + rand(.006, .06);
+        const vx = side * unit * rand(.34, .79);
+        const vy = Math.sign(y - strike) * unit * rand(.37, .83);
+        // Glints surf the moving lip, then the heavier flecks turn over
+        // and fall. Short-side units keep the arcs clear of the centre.
+        padd.emit({
+          px: x + side * unit * .033, py: y, pz: 150, vx: vx * .52, vy: vy * .72,
+          s0: unit * rand(.056,.099), s1: unit * .022, c0: GOLD_HOT, c1: accent,
+          tile: TILE.flare, rot: .07, spin: side * .93, delay, life: .43, drag: 4.6,
+        });
+        padd.emit({
+          px: x + side * unit * .025, py: y, pz: 150, vx: vx * 1.6, vy: vy * 1.9,
+          tile: TILE.streak, stretch: 4.1 / unit, c0: GOLD_HOT, c1: accent,
+          s0: unit * .033, s1: unit * .009, delay: wave, life: .175, drag: 6,
+        });
+        for (let j = 0; j < 2; j++) {
+          flakes.spawn({
+            x, y, z: 152, vx: vx * (j ? .71 : 1.28), vy: vy + unit * rand(.07,.55),
+            size: unit * rand(.013,.026), color: j ? GOLD : i % 3 ? GOLD_HOT : accent,
+            delay: delay + j * .067, life: rand(.33,.55), grav: unit * 2.75, drag: 3.7,
+          });
+        }
+        if (rank >= 2) {
+          padd.emit({
+            px: x + side * unit * .018, py: y, pz: 150,
+            vx: side * unit * rand(.16,.51), vy: unit * rand(.09,.52),
+            s0: unit * rand(.012,.024), s1: 1, c0: WHITE, c1: accent,
+            tile: TILE.diamond, spin: side * 8, delay: delay + .17, life: .34,
+            grav: unit * 1.86, drag: 2.2,
+          });
+        }
+      }
+    }
+  }
+
+  function pairImpact(x, y, width, combo, bonus, vp, isFinal, fractureDelay, gap=0, rescue=false) {
     const { ox, oy } = toOrtho(x, y, vp);
     const tier = clamp(combo, 1, 8);
+    rescue = rescue && !isFinal && !bonus;
     contact.start(ox, oy, width);
     impactFrame = true;
 
     // Compression ejects two small fans from the joint. Keep the upper
     // fan clear of the multiplier and the middles of both faces clear
     // for the fracture lines. Speeds are measured in tile widths/sec.
-    const hasLabel = isFinal || (combo >= 2 && !bonus);
+    const hasLabel = isFinal || rescue || (combo >= 2 && !bonus);
     // A single pressure wave reads through the breaking silhouettes. A
     // delayed echo marks milestones without a permanent full-screen glow.
-    const milestone = isSlam(combo,bonus,isFinal);
+    const milestone = rescue || isSlam(combo,bonus,isFinal);
     if (milestone) {
-      bloom(ox,oy,width,combo,fractureDelay,isFinal);
+      edgeBurst(vp,oy,combo,rescue,isFinal);
+      bloom(ox,oy,width,combo,fractureDelay,isFinal || rescue);
       const radius = width * (isFinal ? 2.12 : 1.41 + tier * .048);
       rings.spawn({ x:ox, y:oy, z:146, r0:width*.31, r1:radius, sy:.79,
-        color:tier>=5 ? GOLD : GOLD_HOT, life:.255, width:.068, fill:.045,
+        color:rescue ? MINT : tier>=5 ? GOLD : GOLD_HOT, life:.255, width:.068, fill:.045,
         alpha:.95, bright:1.32 });
       rings.spawn({ x:ox, y:oy, z:146, r0:width*.83, r1:radius*1.10,
         sy:.79, color:GOLD, life:.27, width:.034, alpha:.84, fill:0, delay:.055 });
@@ -1075,6 +1104,7 @@ export function createOverlayVfx(scene) {
       st.busy = true;
       st.pending = combo;
       st.final = isFinal;
+      st.rescue = rescue;
       st.first = true;
       st.slam = milestone;
       st.t = -(fractureDelay + (isFinal ? .18 : milestone ? .036 : .096));
@@ -1083,12 +1113,6 @@ export function createOverlayVfx(scene) {
       st.baseH = st.baseW * st.cv.height / st.cv.width;
       st.floor = oy + width * (isFinal ? -.28 : .66);
       st.mesh.visible = false;
-    }
-
-    if (milestone) {
-      feverMat.uniforms.uCol.value.copy(combo >= 5 ? AMBER : GOLD);
-      feverTarget = .32;
-      feverLevel = feverTarget;
     }
   }
 
@@ -1170,8 +1194,8 @@ export function createOverlayVfx(scene) {
   }
 
   function setDanger(isNearFull) { dangerLevel = isNearFull ? 1 : 0; }
-  function resetFever() { feverTarget = 0; }
-  function getFever() { return feverLevel; }
+  function resetFever() { edge.release(); }
+  function getFever() { return edge.level(); }
 
   function updateStamp(rdt, vp, slots, occupied) {
     const st = stamp;
@@ -1203,14 +1227,15 @@ export function createOverlayVfx(scene) {
     const center = canDock ? (slots[2].x+slots[3].x)*.5 : vp.width*.5;
     if (!st.mesh.visible) {
       // Rasterize on the accent beat, keeping the collision frame light.
-      if (st.combo !== st.pending || st.wasFinal !== st.final) {
+      if (st.combo !== st.pending || st.wasFinal !== st.final || st.wasRescue !== st.rescue) {
         st.combo = st.pending;
         st.wasFinal = st.final;
-        paintComboBadge(st.cv, st.combo, st.final);
+        st.wasRescue = st.rescue;
+        paintComboBadge(st.cv, st.combo, st.final, st.rescue);
         st.tex.needsUpdate = true;
       }
       st.mesh.visible = true;
-      if (st.combo >= 3 || st.final) {
+      if (st.combo >= 3 || st.final || st.rescue) {
         for (const sign of [-1,1]) {
           padd.emit({
             px: center + sign * w * .456, py: y + h * .31,
@@ -1331,17 +1356,7 @@ export function createOverlayVfx(scene) {
       }
     }
 
-    feverTarget = Math.max(0, feverTarget - rdt * 1.68);
-    feverLevel += (feverTarget - feverLevel) * Math.min(1, rdt * 24);
-    if (feverLevel > 0.008 && vp) {
-      feverMesh.visible = true;
-      feverMesh.position.set(vp.width * 0.5, vp.height * 0.5, 110);
-      feverMesh.scale.set(vp.width, vp.height, 1);
-      feverMat.uniforms.uAlpha.value = feverLevel * .74;
-      active = true;
-    } else {
-      feverMesh.visible = false;
-    }
+    if (edge.update(chipDt, vp)) active = true;
 
     return active;
   }
@@ -1361,9 +1376,7 @@ export function createOverlayVfx(scene) {
     railTier = -1;
     for (const g of slotGlows) { g.flash = 0; g.age = 0; g.signal = 0; g.mesh.visible = false; }
     dangerLevel = 0;
-    feverLevel = 0;
-    feverTarget = 0;
-    feverMesh.visible = false;
+    edge.clear();
   }
 
   return {

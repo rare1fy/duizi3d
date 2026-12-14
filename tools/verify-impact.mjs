@@ -14,7 +14,9 @@ for (const [width,height] of [[320,480],[412,892],[844,390],[1366,768]]) {
     const a=slots[0], b={x:field.left+field.width*.7,y:field.top+field.height*.9,width:a.width};
     const to=planPair(a,b,field,0,combo,false,slots,occupied);
     assert.equal(to.slam,combo%5===0);
-    near(to.draw-to.landing,to.slam ? 300 : 0);
+    near(to.landing,420);
+    near(to.windup,to.slam ? 300 : 50);
+    near(to.contact,to.slam ? 907 : 540);
     near(to.gap,to.slam ? 0 : 50);
     const poses = [a,b].map((from,i)=>{
       const side=i*2-1, path=pairPath(from,to,side);
@@ -25,6 +27,8 @@ for (const [width,height] of [[320,480],[412,892],[844,390],[1366,768]]) {
       assert(p.width>0 && p.x>=0 && p.x<=width && p.y>0 && p.y<height);
     }
     const [left,right] = poses;
+    assert(right(to.landing).width < right(to.contact).width);
+    assert(right(to.draw).x-left(to.draw).x > right(to.landing).x-left(to.landing).x);
     near(right(to.contact).x-left(to.contact).x,to.width);
     const kick=to.contact+to.hold+25;
     assert(right(kick).fracture>0);

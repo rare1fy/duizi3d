@@ -4,7 +4,8 @@ import { load } from './modules.js';
 import { jadeFeedback } from './jade-fx.js';
 import { jadeSound } from './jade-sound.js';
 import { haptic } from './jade-clock.js';
-import { isWeChat, storage, setHapticsEnabled, isHapticsEnabled, loadImage } from './platform.js';
+import { settlementBeats } from './enamel-dialogs.js';
+import { isWeChat, storage, setHapticsEnabled, isHapticsEnabled, loadImage, prefersReducedMotion } from './platform.js';
 
 const configs = new Map();
 const showcase = !isWeChat && typeof location !== 'undefined' && new URLSearchParams(location.search).get('table') === 'jade';
@@ -59,6 +60,18 @@ function updateRackResonance(boardTileId) {
   }
 }
 
+function guideOpening(state) {
+  if (prefs.number === 1 && !state.stashTiles.length && state.status === 'playing') {
+    stage.ui.showIntro('轻点两张相同的牌');
+  } else if (prefs.number === 2 && state.status === 'playing') {
+    const rack = state.stashTiles;
+    const canMatch = state.remainingTiles.some(tile => state.clickableTileIds.includes(tile.id)
+      && rack.some(held => held.tileType === tile.tileType));
+    stage.ui.showIntro(canMatch ? '点相同的牌，和玉槽里的牌配对'
+      : rack.length ? '再取一张边牌，解开中间的牌' : '先从左右两端取牌');
+  } else stage.ui.dismissIntro();
+}
+
 function start() {
   effects.clear();
   sound.clear(true);
@@ -71,7 +84,7 @@ function start() {
   stage.ui.resetFeedback();
   if (lease) { lease.release(); lease = null; }
 
-  game = createGame(config, prefs.number, { marker: prefs.marker, skin: prefs.skin });
+  game = createGame(config, prefs.number, { marker: prefs.marker, skin: prefs.skin, showcase });
   pending = 0;
   stage.frame(game.tiles);
   stage.setTheme(prefs.background);
@@ -79,7 +92,7 @@ function start() {
   markedSlots = [];
   bad = null;
 
-  stage.ui.showIntro(prefs.number === 1 ? '轻点两张相同的牌' : prefs.number === 2 ? '从两边找出相同的牌' : '');
+  guideOpening(game.session.getState());
   stage.ui.showToast('');
   refresh();
   save();
@@ -95,10 +108,19 @@ function enterCourt() {
   stage.setHome(true,prefs.number,prefs.sound,!!game);
 }
 
-function deal(number) {
-  stage.transition(() => {
+function changeScene(cue, commit, ready) {
+  stage.transition(commit, ready);
+  sound.playScene(cue);
+}
+
+function deal(number, cue='enter') {
+  changeScene(cue, () => {
     prefs.number=number;
     start();
+    lease=game.session.acquireElapsedTimerPause();
+  }, () => {
+    lease?.release();
+    lease=null;
   });
 }
 
@@ -175,7 +197,7 @@ function act(id) {
     }, 520);
   } else {
     pending = 0;
-    if (prefs.number <= 2) stage.ui.dismissIntro();
+    if (prefs.number <= 2) guideOpening(move.state);
     stage.ui.showToast('');
   }
 
@@ -192,7 +214,7 @@ function ending() {
   const state = game.session.getState();
   const won = state.status === 'won';
   if (!won) {
-    sound.playBlocked();
+    sound.playScene('loss');
     haptic('heavy');
     stage.ui.openLost();
     stage.request();
@@ -202,27 +224,27 @@ function ending() {
   const recordKey = ['jade-result', prefs.variant, prefs.marker, prefs.number].join(':');
   const previous = storage.get(recordKey, null);
   const current = { score: state.score, maxComboCount: state.maxComboCount, elapsedMs: state.elapsedMs };
-  const isRecord = !previous || current.score > previous.score || current.elapsedMs < previous.elapsedMs;
+  const bestScore = previous?.bestScore ?? previous?.score ?? -Infinity;
+  const bestElapsedMs = previous?.bestElapsedMs ?? previous?.elapsedMs ?? Infinity;
+  const isRecord = current.score > bestScore || current.elapsedMs < bestElapsedMs;
   const copy = load('vita-victory-prompt.ts').selectVitaVictoryPrompt(
     { resultStats: current, previousResultStats: previous, thresholds: game.level.victoryThresholds },
     { getAllByType: type => config.vitaVictoryPromptCopies.filter(row => row.type === type) }
   );
-  if (!showcase) storage.set(recordKey, current);
+  if (!showcase) storage.set(recordKey, {
+    ...current,
+    bestScore: Math.max(bestScore,current.score),
+    bestElapsedMs: Math.min(bestElapsedMs,current.elapsedMs),
+  });
 
   if (game.level.victoryResultMode === 'skip') {
     sound.playWinFanfare();
-    deal(game.next());
+    stage.clock.after(.26, () => deal(game.next(),'next'), true);
     return;
   }
 
   sound.playWinFanfare(true);
   const stars = state.maxComboCount >= 3 || state.elapsedMs <= Math.max(8000, game.tiles.length * 1450) ? 3 : 2;
-  if (isRecord) stage.clock.after(1.03, () => {
-    if (stage.ui.getModal()==='win') {
-      sound.playRecord();
-      haptic('medium');
-    }
-  }, true);
   stage.ui.openWin({
     title: copy.titleText || '清盘大吉',
     message: copy.messageText || '行云流水，一气呵成',
@@ -231,6 +253,18 @@ function ending() {
     elapsedMs: state.elapsedMs,
     stars,
     isRecord,
+  });
+  const completed = game;
+  const beat = (key, play) => stage.clock.after(settlementBeats[key], () => {
+    if (completed === game && stage.ui.getModal()==='win') play();
+  }, true);
+  if (!prefersReducedMotion()) {
+    beat('tally', () => sound.playScene('tally'));
+    beat('settle', () => sound.playScene('settle'));
+  }
+  if (isRecord) beat('record', () => {
+    sound.playRecord();
+    haptic('medium');
   });
   stage.request();
 }
@@ -268,12 +302,11 @@ function closeSettingsSheet() {
 async function handleAction(actionId, x) {
   if (actionId === 'modal:noop') return;
   sound.unlock();
-  sound.playUiTap(x);
   haptic('light');
 
   if (actionId==='home:play') {
     if (!game) deal(prefs.number);
-    else stage.transition(()=>{
+    else changeScene('enter',()=>{
       stage.setHome(false);
       refresh();
     },()=>{
@@ -285,23 +318,26 @@ async function handleAction(actionId, x) {
   }
   if (actionId==='set:home' || actionId==='modal:home') {
     stage.setTheme(prefs.background);
-    stage.transition(enterCourt);
+    changeScene('home',enterCourt);
     return;
   }
   if (actionId==='home:turn') {
+    sound.playUiTap(x);
     stage.turnTiles();
     sound.play('rack',{gain:.48,delay:.14});
     return;
   }
-  if (actionId==='home:levels') { openLevels(); return; }
-  if (actionId.startsWith('levels:page:')) { openLevels(Number(actionId.slice(12))); return; }
+  if (actionId==='home:levels') { sound.playScene('levels',x); openLevels(); return; }
+  if (actionId.startsWith('levels:page:')) { sound.playScene('page',x); openLevels(Number(actionId.slice(12))); return; }
   if (actionId.startsWith('levels:go:')) { deal(Number(actionId.slice(10))); return; }
   if (actionId==='album:close'||actionId==='levels:close') {
+    sound.playScene('close',x);
     stage.ui.dismissModal();
     stage.request();
     return;
   }
   if (actionId==='home:album'||actionId.startsWith('album:')) {
+    sound.playScene(actionId==='home:album'?'album':'page',x);
     stage.ui.album(art,actionId==='home:album'?9:Number(actionId.slice(6)));
     stage.request();
     return;
@@ -310,11 +346,14 @@ async function handleAction(actionId, x) {
   if (actionId === 'sound') {
     prefs.sound = !prefs.sound;
     sound.setEnabled(prefs.sound);
+    if (prefs.sound) sound.playScene('on',x);
     save();
     refresh();
     return;
   }
   if (actionId === 'settings') {
+    if (!stage.isHome() && game?.session.getState().status !== 'playing') return;
+    sound.playScene('open',x);
     openSettingsSheet();
     return;
   }
@@ -327,8 +366,9 @@ async function handleAction(actionId, x) {
       bad = null;
       stage.setRackResonance(null);
       stage.ui.showToast('');
-      sound.play('ring', { gain: .9, pitch: 1.12 });
+      sound.playScene('hint',x);
     } else {
+      sound.playBlocked(x);
       stage.ui.showToast('暂无可行对子，可试试洗牌');
     }
     refresh();
@@ -343,7 +383,9 @@ async function handleAction(actionId, x) {
       sound.play('shuffle');
       haptic('medium');
       stage.shuffle();
+      if (prefs.number <= 2) guideOpening(move.state);
     } else {
+      sound.playBlocked(x);
       stage.ui.showToast('当前牌面无需洗牌');
     }
     refresh();
@@ -357,26 +399,32 @@ async function handleAction(actionId, x) {
     const move = game.session.undoLastStashTile();
     marks = [];
     markedSlots = [];
-    if (!move.accepted) stage.ui.showToast('槽里没有可撤回的牌');
+    if (!move.accepted) {
+      sound.playBlocked(x);
+      stage.ui.showToast('槽里没有可撤回的牌');
+    }
     refresh();
-    if (move.accepted) effects.undo(tile, from, stage.screen(tile.id, true), art(game.faceName(tile)), stage);
+    if (move.accepted) {
+      effects.undo(tile, from, stage.screen(tile.id, true), art(game.faceName(tile)), stage);
+      if (prefs.number <= 2) guideOpening(move.state);
+    }
     return;
   }
 
   // Modal actions
   if (actionId === 'modal:next') {
-    deal(game.next());
+    deal(game.next(),'next');
     return;
   }
   if (actionId === 'modal:replay') {
-    deal(prefs.number);
+    deal(prefs.number,'restart');
     return;
   }
   if (actionId === 'modal:revive') {
     stage.ui.closeModal();
     game.session.reviveFromLost();
     stage.shuffle();
-    sound.play('shuffle');
+    sound.playScene('revive',x);
     stage.ui.showToast('玉槽已清空，继续寻对！', 1.6);
     refresh();
     return;
@@ -386,6 +434,7 @@ async function handleAction(actionId, x) {
   const draft = stage.ui.getSettingsDraft();
   if (!draft) return;
   if (actionId === 'set:cancel') {
+    sound.playScene('close',x);
     closeSettingsSheet();
     return;
   }
@@ -400,9 +449,11 @@ async function handleAction(actionId, x) {
       skin: draft.skin,
       background: draft.background,
     });
-    deal(prefs.number);
+    deal(prefs.number,stage.isHome()?'enter':'restart');
     return;
   }
+  const toggle = ['set:sound','set:ambience','set:haptics','set:voice'].includes(actionId);
+  if (!toggle) sound.playScene('select',x);
   if (actionId === 'set:lv5') {
     stage.ui.updateSettingsDraft({ number: 5 });
   } else if (actionId === 'set:lv-10') {
@@ -429,7 +480,7 @@ async function handleAction(actionId, x) {
       skins: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'tile'),
       backgrounds: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'background'),
     });
-  } else if (['set:sound','set:ambience','set:haptics','set:voice'].includes(actionId)) {
+  } else if (toggle) {
     // Feedback switches apply immediately, even when resuming the current hand.
     const key = actionId.slice(4);
     const enabled = !draft[key];
@@ -439,6 +490,7 @@ async function handleAction(actionId, x) {
     else if (key === 'voice') sound.setVoice(enabled);
     else if (key === 'ambience') sound.setAmbience(enabled);
     else setHapticsEnabled(enabled);
+    if (key !== 'sound' || enabled) sound.playScene(enabled?'on':'off',x);
     save();
     refresh();
   }

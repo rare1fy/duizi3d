@@ -1,4 +1,4 @@
-import { createDialogs, ruyiPlaque, victoryBeats, scoreText } from './enamel-dialogs.js';
+import { createDialogs, ruyiPlaque, victoryBeats, reviveGleamEnd, scoreText } from './enamel-dialogs.js';
 import { paintAlbum } from './jade-album.js';
 import { paintLevels } from './jade-levels.js';
 import { tableLayout } from './enamel-table.js';
@@ -229,6 +229,7 @@ export function createJadeUI(overlayScene, art) {
     pageAnim: 1,
     direction: 1,
     winData: null,
+    lostElapsed: 0,
     settingsDraft: null,
     pressedId: null,
   };
@@ -430,23 +431,20 @@ export function createJadeUI(overlayScene, art) {
         frontDirty = true;
         active = true;
       }
+      if (state.modal === 'lost' && state.lostElapsed < reviveGleamEnd) {
+        state.lostElapsed = reduced ? reviveGleamEnd : Math.min(reviveGleamEnd, state.lostElapsed + rdt);
+        frontDirty = active = true;
+      }
       if (state.modal === 'win' && state.winData) {
         const d = state.winData;
         if (d.elapsed < 1.6) {
+          const previous = d.elapsed;
           d.elapsed = reduced ? 1.6 : Math.min(1.6, d.elapsed + rdt);
-          const t = clamp((d.elapsed - .34) / .61, 0, 1);
-          d.rollScore = d.score * (1-(1-t)**2);
-          for (let i = 0; i < d.stars; i++) {
-            const age = d.elapsed - victoryBeats[i];
-            if (age < 0) continue;
-            if (d.stampedStars <= i) {
-              d.stampedStars = i + 1;
-              if (!reduced) {
-                const [x,y] = createDialogs(state,layout,hitZones).starCoords()[i];
-                onStarStamp?.(x,y,i);
-              }
-            }
-            d.starAnims[i] = clamp(age/.26,0,1);
+          const stamps = reduced ? 0 : Math.min(d.stars, victoryBeats.length);
+          for (let i = 0; i < stamps; i++) {
+            if (previous >= victoryBeats[i] || d.elapsed < victoryBeats[i]) continue;
+            const [x,y] = createDialogs(state,layout,hitZones).starCoords()[i];
+            onStarStamp?.(x,y,i);
           }
           frontDirty = active = true;
         }
@@ -513,8 +511,8 @@ export function createJadeUI(overlayScene, art) {
   function pulseScore() { state.scorePop = 1; counterDirty = true; }
   function showIntro(sub) { state.intro = sub ? { sub, t: 0, dur: 2.4 } : null; frontDirty = true; }
   function showToast(text, dur = 1.8) { if (!text && !state.toast) return; state.toast = text ? { text, t: 0, dur } : null; frontDirty = true; }
-  function openWin(data) { state.modal = 'win'; state.modalAnim = 0; state.winData = { ...data, rollScore: 0, elapsed: 0, stampedStars: 0, starAnims: [0, 0, 0] }; frontDirty = true; }
-  function openLost() { state.modal = 'lost'; state.modalAnim = 0; frontDirty = true; }
+  function openWin(data) { state.modal = 'win'; state.modalAnim = 0; state.winData = { ...data, elapsed: 0 }; frontDirty = true; }
+  function openLost() { state.modal = 'lost'; state.modalAnim = 0; state.lostElapsed = 0; frontDirty = true; }
   function openSettings(draft) { state.modal = 'settings'; state.modalAnim = 0; state.settingsDraft = { ...draft }; frontDirty = true; }
   function updateSettingsDraft(patch) { if (!state.settingsDraft) return; Object.assign(state.settingsDraft, patch); frontDirty = true; }
   function closeModal() {

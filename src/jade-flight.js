@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { frontCamera, jadeBatch, projectedTileRatio, tileSize } from './jade-model.js';
 import { clamp, lerp, ease } from './jade-clock.js';
-import { advancePair, pairPath, pairPose, sweep } from './jade-pair.js';
+import { advancePair, approach, pairPath, pairPose, rackBeat, sweep } from './jade-pair.js';
 import { fractureGeometry } from './jade-fracture.js';
 import { createOverlayVfx } from './jade-vfx.js';
 import { createJadeUI } from './jade-ui.js';
 
 const travel = (from, to) => Math.hypot(from.x - to.x, from.y - to.y) / to.width;
-export function rackDuration(from, to) {
+function undoDuration(from, to) {
   return Math.round(175 + 60 * clamp((travel(from, to) - 1) / 8, 0, 1));
 }
 
@@ -123,14 +123,13 @@ export function tileFlights(atlas) {
       };
     }
 
-    // Start tilted before travelling, then coast into the well with a
-    // little velocity left for the landing. Bend by distance, not time.
+    // Both trips into the rack arrive on the same beat, even from a far corner.
     const rackTrip = mode === 'rack';
-    const p = rackTrip ? .8 * sweep(t) + .2 * t * t : ease.inOutCubic(t);
+    const p = rackTrip ? approach(t) : ease.inOutCubic(t);
     const arc = rackTrip ? 16 * t * t * (1 - t) ** 2 : 6.75 * t * (1 - t) ** 2;
     const bend = rackTrip ? 4 * p * (1 - p) : arc;
     const lift = Math.min(from.width * .54, Math.hypot(from.x - to.x, from.y - to.y) * .24);
-    const scalePop = 1 + arc * .073;
+    const scalePop = 1 + arc * .073 - (rackTrip ? .09*sweep(clamp((t-.72)/.28,0,1)) : 0);
     return {
       x: lerp(from.x, to.x, p) - side * bend * lift * .74,
       y: lerp(from.y, to.y, p) - bend * lift,
@@ -162,7 +161,7 @@ export function tileFlights(atlas) {
   function launch(id, frame, from, to, mode, side, delayMs = 0, callbacks = null) {
     if (flights.size >= 34 && !flights.has(id)) flights.delete(flights.keys().next().value);
     const duration = mode === 'pair' ? to.duration
-      : mode === 'shift' ? 108 : rackDuration(from, to);
+      : mode === 'shift' ? 290 : mode === 'rack' ? rackBeat.flight : undoDuration(from, to);
     rackLandings.delete(id);
     flights.set(id, {
       id, frame, from, to, mode, side,
@@ -228,7 +227,7 @@ export function tileFlights(atlas) {
       if (flight.elapsed >= flight.duration) {
         flights.delete(id);
         if (flight.mode === 'rack') {
-          rackLandings.set(id, { t: 0, dur: .096 });
+          rackLandings.set(id, { t: Math.max(0,flight.elapsed-flight.duration), dur: rackBeat.rebound/1000 });
         }
         flight.onDone?.();
       } else {
@@ -290,6 +289,7 @@ export function tileFlights(atlas) {
         const k = clamp(land.t / land.dur, 0, 1);
         const env = Math.exp(-k * 5.2) * Math.cos(k * Math.PI * 2.95);
         pose.y += base.width * .026 * env;
+        pose.width *= .91 + .09*ease.outBack(k);
         pose.tilt = -.085 * env;
       }
       if (resonantIds.has(tile.id)) {
@@ -336,6 +336,9 @@ export function tileFlights(atlas) {
   function retarget(id, to) {
     const flight = flights.get(id);
     if (to && flight?.mode === 'rack') flight.to = to;
+    if (to && flight?.mode === 'shift' && (flight.to.x !== to.x || flight.to.y !== to.y)) {
+      launch(id, flight.frame, sample(flight), to, 'shift', to.x < flight.to.x ? -1 : 1);
+    }
   }
 
   function setRack(tiles, animate, lit = 0) {

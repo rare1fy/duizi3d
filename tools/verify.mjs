@@ -95,7 +95,13 @@ for(const variant of 'abcd'){
     }
   }
   if (variant==='a') {
-    const live=createGame(config,5,{skin:'enamel',random});
+    // The normal fifth hand reserves two frequent motifs and two rare ones.
+    const hand=createGame(config,5,{skin:'enamel',random});
+    const family=Map.groupBy(hand.tiles,t=>hand.faceName(t));
+    const counts=[...family.values()].map(tiles=>tiles.length);
+    for (const id of [10,19]) assert.equal(family.get(enamelNames[id-1]).length,Math.max(...counts));
+    for (const id of [40,41]) assert.equal(family.get(enamelNames[id-1]).length,Math.min(...counts));
+    const live=createGame(config,5,{skin:'enamel',random,showcase:true});
     const state=live.session.getState(), paths=live.hint();
     const buried=paths.find(h=>h.boardTileIds.length>2);
     assert(buried);

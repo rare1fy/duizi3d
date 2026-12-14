@@ -3,7 +3,7 @@ import { callFor } from './jade-calls.js';
 import { fractureGapMs, isSlam } from './jade-pair.js';
 
 // Short, close-miked Foley, generated locally with Stable Audio 3 Medium.
-// All attacks, rebounds and their relative timing are in the samples.
+// The original transients supply the close contact for each material.
 const takes = {
   gate: ['gate'],
   touch: ['touch-a', 'touch-b'], lift: ['lift', 'lift-b'],
@@ -11,8 +11,12 @@ const takes = {
   crack: ['crack-a', 'crack-b'], ring: ['ring'], shuffle: ['shuffle'], win: ['win'],
 };
 const level = { gate: .34, touch: .37, lift: .34, rack: .65, pair: 1.20, crack: .61, ring: .24, shuffle: .46, win: .39 };
-const priority = { gate: 4, touch: 0, lift: 1, rack: 2, pair: 3, crack: 2, ring: 1, shuffle: 1, win: 4 };
-const polyphony = { crack: 2, ring: 6, pair: 4, shuffle: 1, win: 1 };
+const priority = { gate: 4, touch: 0, lift: 1, rack: 2, pair: 3, crack: 2, ring: 1, shuffle: 1, win: 4,
+  weight: 3, detail: 1, air: 1, seal: 4, finish: 3 };
+const polyphony = { crack: 3, ring: 2, pair: 3, shuffle: 1, win: 1, weight: 3, detail: 4, air: 3, seal: 3 };
+const transitions = new Set(['enter','home','next','restart']);
+const cooldown = { windup:.18, relief:.35, danger:.6, loss:.72, tally:.6, settle:.4, reward:.16, revive:.5 };
+const textureBus = { body:'weight', weight:'weight', draw:'air', release:'air', chips:'detail', tally:'detail', finish:'finish' };
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // Some MP3 decoders compensate for encoder padding and some don't.
@@ -54,9 +58,88 @@ function makeOutput(ctx) {
   return limiter;
 }
 
-// Short porcelain hits stay dry and immediate. Only the bell and garden
-// make room for the centred voice. Use the audio clock for both envelopes.
-function createMix(ctx) {
+// Pre-render the little sounds between contacts. A whole spray of chips is
+// one source, even on a phone. No oscillators or JS timers per particle.
+function makeTextures(ctx) {
+  if (!ctx.createBuffer) return {};
+  const rate = ctx.sampleRate, tau = Math.PI*2;
+  // Keep a repeatable noise floor independent of the deal's random stream.
+  let seed = 2913;
+  function noise() {
+    seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  function bake(length, sample) {
+    const b = ctx.createBuffer(1, Math.ceil(rate*length), rate);
+    const data = b.getChannelData(0);
+    for (let i=0; i<data.length; i++) {
+      const t = i/rate;
+      data[i] = sample(t,t/length)*Math.min(1,t*650,(length-t)*110);
+    }
+    return b;
+  }
+  const body = bake(.094, t =>
+    .26*Math.sin(tau*(196*t+.96*(1-Math.exp(-t*162))))*Math.exp(-t*56)
+    + .14*Math.sin(tau*438*t)*Math.exp(-t*76));
+  const weight = bake(.155, t => {
+    const phase = tau*(87*t+1.5*(1-Math.exp(-t*94)));
+    return (.34*Math.sin(phase) + .15*Math.sin(phase*2.08))*Math.exp(-t*27);
+  });
+
+  // Band-limited rush, dark at the start of the draw and bright as it
+  // closes. The opposite gesture vents the pressure at the perimeter.
+  function silk(draw) {
+    let low = 0, high = 0;
+    const cutoff = 1-Math.exp(-tau*190/rate);
+    return bake(draw ? .265 : .206, (_,u) => {
+      const a = draw ? u : 1-u;
+      const edge = 1-Math.exp(-tau*(530+3100*a*a)/rate);
+      low += edge*(noise()*2-1-low);
+      high += cutoff*(low-high);
+      return (low-high)*a*a*Math.min(1,(1-a)*10);
+    });
+  }
+  // Damped impacts scatter irregularly on ceramic. On the score wheel
+  // the intervals instead open out as the wheel slows down.
+  function grains(wheel) {
+    const length = wheel ? .56 : .226;
+    const count = wheel ? 12 : 21;
+    const b = ctx.createBuffer(1,Math.ceil(length*rate),rate);
+    const out = b.getChannelData(0);
+    for (let i=0; i<count; i++) {
+      const p = i/count, dt = wheel ? .4*p+.6*p*p : p**1.75;
+      const first = Math.floor(rate*(dt*(length-.018)+noise()*.004));
+      const f = (wheel ? 770 : 1820)*(1+noise()*.55);
+      const amplitude = (wheel ? .34 : .32*(1-p*.8))*(.55+.45*noise());
+      const decay = wheel ? 304 : 472;
+      for (let j=first; j<Math.min(first+.019*rate,out.length); j++) {
+        const t = (j-first)/rate, phase = tau*f*t;
+        out[j] += amplitude*Math.exp(-t*decay)*Math.min(1,5300*t)*
+          (.52*Math.sin(phase)+.34*Math.sin(phase*2.31)+(noise()-.5)*.86);
+      }
+    }
+    return b;
+  }
+  // Give the results screen a single warm decay in the register below
+  // the victory sample. This layer is never triggered by a tile match.
+  const finish = ctx.createBuffer(1,Math.ceil(rate*1.24),rate);
+  const data = finish.getChannelData(0);
+  for (const [hz,amp,decay] of [[263,.09,3.6],[394,.076,3],[526.8,.061,4],[659,.044,4.7],[788,.03,6.2]]) {
+    const w = tau*hz/rate, r = Math.exp(-decay/rate), a = 2*r*Math.cos(w);
+    let y1 = 0, y2 = -amp*Math.sin(w)/r;
+    for (let i=0;i<data.length;i++) {
+      const y = a*y1 - r*r*y2;
+      y2 = y1;
+      y1 = y;
+      data[i] += y*Math.min(1,i/(rate*.021),(data.length-i)/(rate*.15));
+    }
+  }
+  return {body,weight,draw:silk(true),release:silk(false),chips:grains(false),tally:grains(true),finish};
+}
+
+// Keep the first porcelain strike dry. Lower the trailing effects and
+// garden under the centred voice, using the same audio clock throughout.
+function createMix(ctx,textures) {
   const out = makeOutput(ctx);
   function bus(freq, gain, q) {
     const node = ctx.createGain();
@@ -76,22 +159,7 @@ function createMix(ctx) {
   const bell = bus(3100,-2.3,.95);
   const speech = bus(2200,1.7,.7);
   const garden = bus(1900,-2,.75);
-  // Bake the short, damped ceramic body once.
-  function resonance(length, sample) {
-    if (!ctx.createBuffer) return null;
-    const rate = ctx.sampleRate;
-    const b = ctx.createBuffer(1, Math.ceil(rate*length), rate);
-    const data = b.getChannelData(0);
-    for (let i=0; i<data.length; i++) {
-      const t = i/rate;
-      data[i] = sample(t) * Math.min(1,t*650,(length-t)*110);
-    }
-    return b;
-  }
-  const tau = 2*Math.PI;
-  const body = resonance(.094, t =>
-    .26*Math.sin(tau*(196*t+.96*(1-Math.exp(-t*162))))*Math.exp(-t*56)
-    + .14*Math.sin(tau*438*t)*Math.exp(-t*76));
+  const tails = bus(2600,-2,.82);
   // Early reflected sound gives the clack body on a phone speaker.
   if (ctx.createDelay && ctx.createBiquadFilter) {
     const echo = ctx.createDelay(.08), wall = ctx.createBiquadFilter(), wet = ctx.createGain();
@@ -113,18 +181,20 @@ function createMix(ctx) {
     p.setTargetAtTime(1,end,.092);
   }
   return {
-    speech, garden, body,
+    speech, garden, textures,
     forCue(cue) {
       if (cue === 'pair' || cue === 'rack' || cue === 'crack') return hits;
-      if (cue === 'ring' || cue === 'win') return bell;
+      if (cue === 'ring' || cue === 'win' || cue === 'finish') return bell;
+      if (cue === 'air' || cue === 'detail') return tails;
       return out;
     },
     underVoice(start,end) {
       envelope(garden,.38,start,end);
       envelope(bell,.52,start,end);
+      envelope(tails,.56,start,end);
     },
     reset() {
-      for (const bus of [garden,bell]) {
+      for (const bus of [garden,bell,tails]) {
         bus.gain.cancelScheduledValues?.(ctx.currentTime);
         if (bus.gain.setTargetAtTime) bus.gain.setTargetAtTime(1,ctx.currentTime,.042);
       }
@@ -149,7 +219,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
   if (prewarm) {
     try { primed = createContext(); } catch {}
   }
-  let decoder = primed;
+  let decoder = primed, textures;
   try {
     const Offline = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
     if (!decoder && Offline) decoder = new Offline(2, 1, 44100);
@@ -174,7 +244,14 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
       pending.set(name, bytes);
       if (decoder) await decode(decoder, name, bytes.slice(0));
     } catch { /* One unavailable take should not prevent play. */ }
-  })).then(() => { decoder = null; });
+  })).then(() => {
+    // Use the loading screen rather than the first press for synthesis
+    // when an audio device or offline decoder is available.
+    if (decoder && !mix) {
+      try { textures = makeTextures(decoder); } catch {}
+    }
+    decoder = null;
+  });
 
   // A continuous bed has its own lifetime. Do not include it in the Foley
   // pool, trim it as a transient, or restart it when dealing a new level.
@@ -224,7 +301,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
   if (isWeChat || typeof document !== 'undefined') {
     onAppVisibility(value => {
       visible = value;
-      if (!visible) stopCall();
+      if (!visible) clear();
       if (visible && context) unlock();
       else syncGarden();
     });
@@ -238,7 +315,10 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
         primed = null;
       } catch { return; }
       if (!context) return;
-      try { mix = createMix(context); } catch {
+      if (!textures) {
+        try { textures = makeTextures(context); } catch {}
+      }
+      try { mix = createMix(context,textures); } catch {
         const out = context.destination;
         mix = { speech:out, garden:out, forCue:()=>out, underVoice(){}, reset(){} };
       }
@@ -253,7 +333,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
   }
 
   function audible() {
-    return enabled && context && (context.state === 'running' || waking) &&
+    return enabled && visible && context && (context.state === 'running' || waking) &&
       !(typeof document !== 'undefined' && document.hidden);
   }
 
@@ -341,7 +421,7 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     return true;
   }
 
-  async function play(cue, { x, gain = 1, pitch = 1, jitter = .016, delay = 0, at, resonance } = {}) {
+  async function play(cue, { x, gain = 1, pitch = 1, jitter = .016, delay = 0, at, resonance, transition = false } = {}) {
     if (!audible()) return;
     // A quick release belongs to the touch-down. Give a held tile its
     // own light release, then leave the approach to the collision silent.
@@ -380,14 +460,15 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     if (Number.isFinite(x) && context.createStereoPanner) {
       try {
         pan = context.createStereoPanner();
-        pan.pan.value = clamp(x / Math.max(1, getWidth()) - .5, -.32, .32);
+        const width = cue === 'air' || cue === 'detail' ? .62 : .32;
+        pan.pan.value = clamp(x / Math.max(1, getWidth()) - .5, -width, width);
         pan.connect(master);
       } catch { pan = null; }
     }
     volume.connect(pan || master);
 
     const voice = {
-      cue,
+      cue, transition: transition || cue === 'gate',
       fade() {
         voices.delete(voice);
         const now = context.currentTime;
@@ -407,29 +488,56 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     catch { voices.delete(voice); }
   }
 
-  function playPairImpact({ x, combo = 1, bonus = false, isFinal = false, fractureDelay = .034, call } = {}) {
+  // Anchor every layer to one clock tick. The last arguments give delay
+  // in seconds and horizontal offset as a fraction of the screen width.
+  function layers(x, at, transition = false) {
+    const width = getWidth();
+    return (name, gain, pitch = 1, delay = 0, offset = 0, jitter = .016) => {
+      const resonance = mix.textures?.[name];
+      if (textureBus[name] && !resonance) return;
+      const position = offset ? (x ?? width*.5) + offset*width : x;
+      play(transition && resonance ? 'seal' : textureBus[name] ?? name,
+        {at, x:position, gain, pitch, delay, jitter, resonance, transition});
+    };
+  }
+
+  function playPairImpact({ x, combo = 1, bonus = false, isFinal = false, rescue = false, fractureDelay = .034, call } = {}) {
     if (!audible()) return;
     const t = context.currentTime;
     const rapid = t - (lastStart.get('pair') ?? -Infinity) < .085;
     lastStart.set('pair', t);
     const slam = isSlam(combo,bonus,isFinal);
-    const gain = (bonus ? .78 : 1) * (rapid ? .72 : 1);
-    // The two fractures move across the rack from right to left. Impact
-    // weight comes from the porcelain and the wood, never from note pitch.
-    const span = getWidth() * .105;
-    play('pair', { x, gain:gain*(slam ? 1.09 : .86), pitch:slam ? .935 : 1, at:t });
+    const gain = (bonus && !isFinal ? .78 : 1) * (rapid ? .72 : 1);
+    const add = layers(x,t);
+    const build = bonus ? 0 : clamp((combo-1)/3,0,1);
+    // Chain intensity comes from extra mass, splinters and stereo width.
+    // On a milestone, the two fractures become one centre strike.
+    const span = .105+.087*build;
+    add('pair',gain*(slam ? 1.05 : .86+.09*build),slam ? .935 : 1);
     if (!rapid) {
-      if (mix.body) play('pair',{at:t,delay:.004,resonance:mix.body,pitch:slam ? .89 : .99,gain:slam ? 1.36 : .79});
-      play('rack', { x, at:t, pitch:slam ? .56 : .68, delay:.008,
-        gain:gain*(slam ? 1.26 : .78), jitter:.025 });
+      add('body',gain*(slam ? 1.23 : .8+.19*build),slam ? .89 : .99,.004);
+      add('rack',gain*(slam ? 1.18 : .78+.16*build),slam ? .56 : .68,.008,0,.025);
     }
-    play('crack', {
-      x:slam ? x : x+span, at:t, delay:fractureDelay, jitter:.042,
-      gain:gain*(rapid ? .62 : slam ? 1.38 : 1.03),
-    });
-    if (!rapid && !bonus) {
-      if (slam) play('touch', {x, at:t, delay:fractureDelay+.065, gain:.74, pitch:.88});
-      else play('crack', {x:x-span, at:t, delay:fractureDelay+fractureGapMs/1000, gain:.76, pitch:.94, jitter:.045});
+    add('crack',gain*(rapid ? .62 : slam ? 1.38 : 1.03),1,fractureDelay,slam ? 0 : span,.042);
+    if (!rapid && (!bonus || isFinal)) {
+      if (slam) {
+        add('weight',isFinal ? 1.2 : .98,.92,fractureDelay-.01);
+        add('touch',.81,.88,fractureDelay+.065);
+        // Send the recoil wide in two unequal bursts so the phone mono
+        // downmix still has a clear double bounce.
+        add('release',.48,.77,fractureDelay,-.6);
+        add('release',.38,1.06,fractureDelay+.019,.6);
+        add('chips',.88,.85,fractureDelay+.018,-.5,.082);
+        add('chips',.66,1.09,fractureDelay+.054,.5,.075);
+      } else {
+        const second = fractureDelay+fractureGapMs/1000;
+        add('crack',.76,.94,second,-span,.045);
+        if (rescue || combo >= 2) {
+          add('chips',rescue ? .93 : .32+build*.38,1,second-.014,-span,.13);
+          add('release',rescue ? .37 : .13+build*.1,1.4,fractureDelay,span);
+        }
+        if (rescue || combo >= 3) add('weight',rescue ? .88 : .56,1.11,second);
+      }
     }
     if (!bonus) void nameTile(call,t+fractureDelay+.108);
   }
@@ -455,28 +563,160 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
   }
 
   function playBlocked(x) {
-    if (allow('blocked', .095)) play('rack', { x, gain: .63, pitch: .63 });
+    if (!allow('blocked', .13)) return;
+    const add = layers(x,context.currentTime);
+    add('rack',.63,.63);
+    add('body',.52,.76,.006);
+    add('touch',.49,.62,.065);
   }
 
   function playFlip(x) {
+    if (!allow('flip',.05)) return;
     play('lift', { x, pitch: .8 });
     play('touch', { x, delay: .063, pitch: 1.06 });
   }
 
+  function playScene(cue,x) {
+    if (!allow('scene:'+cue,cooldown[cue] ?? .075)) return;
+    const add = layers(x,context.currentTime,transitions.has(cue));
+    switch (cue) {
+      // The gate latch in the recording lands at 310 ms. Arrange the
+      // reveal behind it, keeping these tails alive across a new deal.
+      case 'enter':
+        add('release',.28,.68,.33);
+        add('rack',.63,.88,.36,-.19);
+        add('chips',.38,.72,.413,.21);
+        break;
+      case 'home':
+        add('body',.75,.85,.331);
+        add('release',.27,.54,.36);
+        add('touch',.74,.87,.495);
+        break;
+      case 'next':
+        add('chips',.41,.77,.345,-.32);
+        add('rack',.68,1,.423,.22);
+        add('release',.34,.83,.448,.31);
+        break;
+      case 'restart':
+        add('rack',.71,.72,.345);
+        add('shuffle',.66,1.21,.391);
+        break;
+      case 'open':
+        add('release',.22,1.18,.009);
+        add('touch',.77,.87,.089);
+        break;
+      case 'close':
+        add('draw',.24,2.52);
+        add('rack',.41,.76,.102);
+        break;
+      case 'levels':
+        add('release',.22,.9,.01,-.3);
+        add('touch',.72,.84,.126,-.16);
+        add('touch',.58,.98,.166,.18);
+        break;
+      case 'album':
+        add('release',.23,.81,.01);
+        add('chips',.32,.64,.045);
+        add('rack',.44,.95,.172);
+        break;
+      case 'page':
+        add('draw',.28,2.19,0,-.17);
+        add('release',.19,1.79,.103,.17);
+        add('touch',.57,.83,.126);
+        break;
+      case 'select':
+        add('body',.48,1.34,.012);
+        add('touch',.78,1.22,.062);
+        break;
+      case 'on':
+        add('touch',.92,1.13,.032);
+        add('touch',.47,.93,.063);
+        break;
+      case 'off':
+        add('rack',.46,.79,.036);
+        break;
+      case 'hint':
+        add('draw',.21,2.27);
+        add('touch',1.02,1.16,.111,-.24);
+        add('touch',.88,1.09,.202,.24);
+        break;
+      case 'undo':
+        add('draw',.31,1.39,.015);
+        add('touch',.67,.86,.186);
+        break;
+      case 'windup':
+        add('draw',.48,1,0,0,0);
+        add('touch',.62,.7,.01);
+        break;
+      case 'danger':
+        // The third tile has already supplied the first dry knock.
+        add('body',1,.74);
+        if (context.currentTime - (lastStart.get('rack') ?? -Infinity) > .045) add('rack',.73,.66);
+        add('weight',.78,1.27,.134);
+        add('rack',.51,.61,.138);
+        break;
+      case 'relief':
+        add('release',.27,1.08);
+        add('chips',.46,1.08,.032);
+        break;
+      case 'loss':
+        add('rack',.92,.73,.01,-.19);
+        add('release',.29,.51,.073);
+        add('rack',.7,.55,.138,.13);
+        add('weight',.96,.8,.304);
+        add('touch',.72,.66,.318);
+        break;
+      case 'revive':
+        add('draw',.37,1.1);
+        add('shuffle',.86,1.06,.077);
+        add('rack',.87,.95,.227);
+        add('chips',.69,.83,.248);
+        break;
+      case 'reward':
+        add('chips',.64,.81,.024);
+        add('touch',.77,1.09,.108);
+        add('release',.23,1.11,.12);
+        break;
+      case 'tally':
+        if (mix.textures?.tally) add('tally',.86,1,0,0,0);
+        else for (const delay of [.01,.19,.45]) add('touch',.52,.8,delay);
+        break;
+      case 'settle':
+        add('body',.76,.93);
+        add('touch',1,1.03,.004);
+        add('finish',.86,1,.024,0,0);
+        break;
+    }
+  }
+
   function playStarStamp(index) {
-    play('rack', {gain:index===2 ? 1.08 : .82,pitch:.89});
-    play('touch', {gain:.87,pitch:1.08,delay:.014});
-    if (index === 2) play('ring', {delay:.042,gain:.68,jitter:0});
+    if (!allow('star:'+index,.2)) return;
+    const add = layers(getWidth()*(.29+.21*index),context.currentTime);
+    add('rack',.75+index*.14,.89);
+    add('body',.63+index*.12,.98,.005);
+    add('touch',.87,1.08,.014);
+    add('chips',.38+index*.11,1.09,.028);
+    if (index === 2) add('ring',.68,1,.042,0,0);
   }
 
   function playWinFanfare(announce = false) {
-    play('win', { jitter: 0, gain: 1 });
-    if (announce && audible()) void nameTile(callFor('praise'),context.currentTime+.075);
+    if (!allow('win',.6)) return;
+    const at = context.currentTime;
+    const add = layers(undefined,at);
+    add('win',1.1,1,0,0,0);
+    add('weight',.79,.87);
+    add('release',.32,.65,.013,-.39);
+    add('chips',.62,.76,.023,.39);
+    if (announce) void nameTile(callFor('praise'),at+.075);
   }
   function playRecord() {
-    play('rack',{gain:.97,pitch:.69,jitter:.008});
-    play('touch',{gain:.76,pitch:1.20,delay:.033});
-    if (mix?.body) play('rack',{resonance:mix.body,gain:.84,pitch:.82,delay:.008});
+    if (!allow('record',.46)) return;
+    const add = layers(undefined,context.currentTime);
+    add('rack',1.03,.69);
+    add('body',1.01,.82,.008);
+    add('touch',.79,1.20,.033);
+    add('chips',.77,.73,.056,-.31);
+    add('release',.29,.57,.09,.31);
   }
 
   function clear(keepGate=false) {
@@ -484,11 +724,11 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     stopCall();
     firstImpactAt = 0;
     lastStart.clear();
-    for (const voice of voices) if (!keepGate || voice.cue!=='gate') voice.fade();
+    for (const voice of voices) if (!keepGate || !voice.transition) voice.fade();
   }
 
   return {
-    ready, unlock, play, playPairImpact, playTouch, playUiTap, playDealTick,
+    ready, unlock, play, playScene, playPairImpact, playTouch, playUiTap, playDealTick,
     playRackLand, playBlocked, playFlip, playStarStamp, playWinFanfare, playRecord, clear,
     setVoice(value) {
       voiceOn = value !== false;

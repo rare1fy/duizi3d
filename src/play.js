@@ -23,29 +23,29 @@ export function hintPair(candidates, state, cursor) {
   return pool.length ? pool[cursor % pool.length] : null;
 }
 const special=load('special-tiles.ts'),covered=load('covered-tiles.ts'),face=load('tile-face-resource-config.ts');
-// Preserve the actual pair identities while assigning the new skin. Give
-// the introductory boards a consistent, recognizable deal. Later levels
-// draw without replacement, so two unrelated tiles can never look alike.
-function enamelFaces(ids, level, random) {
+// A fixed demo is useful for comparing feedback. Normal play assigns the
+// enamel motifs with the same frequency priorities as the other skins.
+function enamelPlan(level, showcase) {
   const arrangements = {
     1: {1:32},
     2: {1:10,2:39},
-    5: {28:33, 32:26, 19:10, 39:39, 4:19, 29:32, 13:35, 36:22,
+    5: showcase && {28:33, 32:26, 19:10, 39:39, 4:19, 29:32, 13:35, 36:22,
         18:4, 14:25, 16:13, 40:12, 37:11, 15:14, 10:8, 17:21, 7:6,
         2:38, 38:20, 30:36, 26:27, 20:15, 22:24, 33:3, 1:29, 3:31, 5:23, 6:16, 9:41, 11:34, 23:2, 24:17},
   };
-  const fixed = arrangements[level.levelNumber] ?? {};
-  const available = Array.from({length:42}, (_,i) => i+1).filter(n => !ids.some(id => fixed[id] === n));
-  const result = new Map();
-  for (const id of ids) {
-    const faceId = fixed[id] ?? available.splice(Math.floor(random()*available.length),1)[0];
-    if (!faceId) throw Error('缺少珐琅牌面：' + id);
-    result.set(id, 'vita-tile-face-enamel-' + faceId);
-  }
-  return result;
+  const fixed = arrangements[level.levelNumber];
+  const address = id => 'vita-tile-face-enamel-' + id;
+  const motifs = (targets, pool) => fixed ? [] :
+    targets.map((_,i) => address(pool[(level.levelNumber+i) % pool.length]));
+  return {
+    fixedFaceSpriteFrameAddressesByTileType: new Map(Object.entries(fixed || {}).map(([id,n]) => [+id,address(n)])),
+    mostFrequentFaceSpriteFrameAddresses: motifs(level.mostFrequentExtraTileFaceIds,[10,19,32,33,35]),
+    leastFrequentFaceSpriteFrameAddresses: motifs(level.leastFrequentExtraTileFaceIds,[39,40,41,42]),
+    fallbackFaceSpriteFrameAddresses: Array.from({length:42}, (_,i) => address(i+1)),
+  };
 }
 
-export function createGame(config,number,{marker='',skin='basic',random=Math.random}={}){
+export function createGame(config,number,{marker='',skin='basic',random=Math.random,showcase=false}={}){
   const guides=config.launchGuideLevels.filter(row=>row.marker===marker);
   const catalog=load('main-level-config.ts').createMainLevelsTableExtension({rows:config.mainLevels,count:config.mainLevels.length,get:key=>config.mainLevels.find(row=>row.levelNumber===key)}).createCatalog(config.applicationSettings.mainLevel.progression.cycleSourceStartLevelNumber,{merged:guides.find(row=>row.replace==='merged'),separate:new Map(guides.map(row=>[Number(row.replace.slice(6)),row]))});
   const level=catalog.getLevelConfig(number);
@@ -61,9 +61,15 @@ export function createGame(config,number,{marker='',skin='basic',random=Math.ran
   if(!created.ok)throw Error(JSON.stringify(created.errors));
   const normal=tiles.filter(tile=>!special.isVitaSpecialTile(tile));
   const series={addressPrefix:'vita-tile-face-'+skin+'-',resourceCount:face.VITA_TILE_FACE_RESOURCE_COUNT};
-  const addresses=skin==='enamel'?null:load('vita-tile-face-presentation-plan.ts').createVitaTileFaceSpriteFrameAddressMap({tiles:normal,random,fixedFaceSpriteFrameAddressesByTileType:new Map(level.fixedTileFaces.map(item=>[item.tileType,item.source==='skin'?face.createVitaTileFaceSpriteFrameAddress(series,item.resourceId):face.createVitaExtraTileFaceSpriteFrameAddress(item.resourceId)])),mostFrequentFaceSpriteFrameAddresses:face.createVitaExtraTileFaceSpriteFrameAddresses(level.mostFrequentExtraTileFaceIds),leastFrequentFaceSpriteFrameAddresses:face.createVitaExtraTileFaceSpriteFrameAddresses(level.leastFrequentExtraTileFaceIds),fallbackFaceSpriteFrameAddresses:face.createVitaTileFaceSeriesSpriteFrameAddresses(series)});
+  const plan=skin==='enamel'?enamelPlan(level,showcase):{
+    fixedFaceSpriteFrameAddressesByTileType:new Map(level.fixedTileFaces.map(item=>[item.tileType,item.source==='skin'?face.createVitaTileFaceSpriteFrameAddress(series,item.resourceId):face.createVitaExtraTileFaceSpriteFrameAddress(item.resourceId)])),
+    mostFrequentFaceSpriteFrameAddresses:face.createVitaExtraTileFaceSpriteFrameAddresses(level.mostFrequentExtraTileFaceIds),
+    leastFrequentFaceSpriteFrameAddresses:face.createVitaExtraTileFaceSpriteFrameAddresses(level.leastFrequentExtraTileFaceIds),
+    fallbackFaceSpriteFrameAddresses:face.createVitaTileFaceSeriesSpriteFrameAddresses(series),
+  };
+  const addresses=load('vita-tile-face-presentation-plan.ts').createVitaTileFaceSpriteFrameAddressMap({tiles:normal,random,...plan});
   const identities=[...new Set(normal.map(tile=>tile.tileType))].sort((left,right)=>left-right);
-  const faces=skin==='enamel'?enamelFaces(identities,level,random):new Map(identities.map((id,index)=>[id,addresses[index]]));
+  const faces=new Map(identities.map((id,index)=>[id,addresses[index]]));
   const flowerIds=[...new Set(tiles.filter(tile=>tile.flowerPairId!=null).map(tile=>tile.flowerPairId))].sort((left,right)=>left-right);
   return {level,tiles,session:created.session,next:()=>catalog.getNextLevelNumber(number),faceName(tile,hidden=false){
     if(hidden)return 'vita-tile-back-'+skin+'-1';

@@ -6,12 +6,14 @@ import { clamp, ease, lerp } from './jade-clock.js';
 export const sweep = t => t * t * t * (10 + t * (6 * t - 15));
 const drive = t => t * t * (.3 + .7 * t);
 export const fractureGapMs = 50;
+export const rackBeat = { flight: 420, rebound: 120 };
+export const approach = t => .75 * (1 - (1 - t) ** 2.36) + .25 * sweep(t);
 export const isSlam = (combo, bonus, final) => final || (!bonus && combo > 0 && combo % 5 === 0);
 
 // The first tile owns the left well. Its partner can still be in flight
 // when the rack closes up behind them. Keep their destinations independent
 // of later moves, including a third tile landing in a newly freed well.
-function planRackPair(b, field, slots, occupied, combo) {
+function planRackPair(field, slots, occupied, combo) {
   const slam = isSlam(combo, false, false);
   const i = slam ? 1 : clamp(occupied, 0, 2);
   const a = slots[i], next = slots[i+1];
@@ -19,11 +21,10 @@ function planRackPair(b, field, slots, occupied, combo) {
   const width = a.width * (slam ? 1.34 : 1.08);
   // On a milestone raise the pair just clear of the incoming rack row.
   const y = a.y + (slam ? width * .92 : 0);
-  const distance = Math.hypot(b.x - next.x, b.y - y);
-  const landing = Math.round(243 + 102 * clamp(distance / field.height, 0, 1));
-  const windup = slam ? 300 : 0;
-  const draw = landing + windup;
-  const contact = draw + (slam ? 67 : 70);
+  const landing = rackBeat.flight;
+  const windup = slam ? 300 : 50;
+  const draw = landing + (slam ? rackBeat.rebound : 0) + windup;
+  const contact = draw + (slam ? 67 : rackBeat.rebound - windup);
   const hold = slam ? 84 : 55;
   const gap = slam ? 0 : fractureGapMs;
   const scatter = slam ? 430 : 340;
@@ -34,7 +35,7 @@ function planRackPair(b, field, slots, occupied, combo) {
 // The slower of the two lifts determines the beat. Keep room for both
 // the outside edge and the bank even when the pair starts on a rail.
 export function planPair(a, b, field, index, combo, final, slots, occupied = 0) {
-  if (!index && !final && slots?.length === 4) return planRackPair(b, field, slots, occupied, combo);
+  if (!index && !final && slots?.length === 4) return planRackPair(field, slots, occupied, combo);
   const width = Math.min(field.width * .205, field.height * .15) * (final ? 1.13 : index ? .86 : 1);
   const x = final ? field.left + field.width*.5 : clamp((a.x + b.x) / 2, field.left + 2 * width, field.left + field.width - 2 * width);
   // A flower bonus needs its own lane. The very last pair owns the table.
@@ -48,7 +49,7 @@ export function planPair(a, b, field, index, combo, final, slots, occupied = 0) 
     * clamp(3 - Math.abs(a.y - b.y) / width, 0, 1);
   const streak = clamp((combo-1)/5,0,1);
   const stride = .77 + distance * .09 + .08*streak;
-  const contact = Math.round(318 + distance * 52 + (final ? 32 : -16*streak));
+  const contact = Math.round(318 + distance * 52 + (final ? 160 : -16*streak));
   const draw = contact - (final ? 130 : 124);
   const hold = final ? 90 : combo >= 3 ? 82 : 76;
   const scatter = 380;
@@ -70,8 +71,9 @@ function rackPath(from, to, side) {
   const { x, y, home, field, landing, draw, contact, width, slam } = to;
   const edge = x + side*width*.5;
   const dock = x + side*home;
-  const reach = Math.min(width*.96, field.width*.165);
-  const ready = dock + (slam ? side*reach : 0);
+  const reach = slam ? Math.min(width*.96, field.width*.165) : width*.16;
+  const rise = width*(slam ? .12 : .065);
+  const ready = dock + side*reach;
   const start = draw/contact;
   const arrival = landing/contact;
   const dist = Math.hypot(dock-from.x, y-from.y);
@@ -82,16 +84,15 @@ function rackPath(from, to, side) {
   const getPoint = (k,out=new Vector2()) => {
     if (k >= start) {
       const t = clamp((k-start)/(1-start),0,1);
-      return out.set(lerp(ready,edge,drive(t)),y - (slam ? width*.12*(1-t*t) : 0));
+      return out.set(lerp(ready,edge,drive(t)),y - rise*(1-t*t));
     }
     if (k >= arrival) {
-      if (!slam) return out.set(dock,y);
       const t = Math.max(0,1-(start-k)*contact/to.windup);
       const p = 1-(1-t*t)**3;
-      return out.set(lerp(dock,ready,p),y-width*.12*p);
+      return out.set(lerp(dock,ready,p),y-rise*p);
     }
     const t = clamp(k/arrival*(side < 0 ? 1.27 : 1),0,1);
-    const p = 1-(1-t)**2.55;
+    const p = from.vx || from.vy ? sweep(t) : approach(t);
     const carry = t * (1-t)**6 * landing/1000;
     return out.set(lerp(from.x,dock,p)+2*p*(1-p)*(bend-(from.x+dock)*.5)+(from.vx||0)*carry,
       lerp(from.y,y,p)+(from.vy||0)*carry);
@@ -146,9 +147,11 @@ export function pairPose(flight) {
       const arriving = clamp(k/path.arrival,0,1);
       const bank = 4*arriving*(1-arriving)**2 * Math.min(1,path.dist/to.width);
       const pull = to.slam ? sweep(clamp(1-(to.draw-k*to.contact)/to.windup,0,1))*(1-drive(t)) : 0;
-      const scale = lerp(from.width,to.width,sweep(clamp((arriving-.39)/.61,0,1)));
+      const recoil = sweep(clamp((arriving-.72)/.28,0,1))
+        * (1-sweep(clamp((k*to.contact-to.landing)/rackBeat.rebound,0,1)));
+      const scale = lerp(from.width,to.width,sweep(clamp((arriving-.22)/.78,0,1)));
       return {x:center.x, y:center.y, altitude:bank+pull,
-        width:scale*(1+bank*.11+.065*pull),
+        width:scale*(1+bank*.11+.065*pull-.09*recoil*Math.min(1,path.dist/to.width)),
         tilt:(from.tilt||0)*carry-.17*bank-.08*pull,
         roll:(from.roll||0)*carry-side*(.20*bank+.092*pull),
         twist:(from.twist||0)*carry+side*.17*bank,

@@ -1,8 +1,10 @@
 import { clamp, ease } from './jade-clock.js';
 
 // Coordinates are shared by the painting, the touch targets and the star effects.
-const heights = { settings: 532, win: 455, lost: 262 };
+const heights = { settings: 532, win: 455, lost: 305 };
 export const victoryBeats = [.28, .51, .76];
+export const settlementBeats = { tally: .33, settle: .91, record: 1.03 };
+export const reviveGleamEnd = .66;
 export const scoreText = score => String(Math.round(score * 10) / 10);
 const gold = ['#fff9c2', '#ffce63', '#aa580e', '#ffd978', '#ffefae', '#bb610f'];
 const cream = ['#fffef3', '#fff7e5', '#ffedcb', '#eac089'];
@@ -207,13 +209,31 @@ function sparkle(g, x, y, radius) {
   g.restore();
 }
 
+// Sweep a narrow reflection through the current outline without washing out
+// adjacent lettering. The same finish is used for the gems and button caps.
+function gleam(g, x, y, w, h, t) {
+  if (t <= 0 || t >= 1) return;
+  g.save();
+  g.clip();
+  const edge = x - 44 + t * (w + 88);
+  const beam = g.createLinearGradient(edge - 20, y, edge + 13, y + 12);
+  beam.addColorStop(0, '#fff9dd00');
+  beam.addColorStop(.38, '#fffde38c');
+  beam.addColorStop(.72, '#fff9dd00');
+  beam.addColorStop(.85, '#fffef743');
+  beam.addColorStop(1, '#fff9dd00');
+  g.fillStyle = beam;
+  g.fillRect(x, y, w, h);
+  g.restore();
+}
+
 // Work in a 40-unit mould and bevel each facet around its own inner fold.
 const points = Array.from({ length: 10 }, (_, i) => {
   const a = Math.PI * i / 5, radius = i % 2 ? 22 : 40;
   return [Math.sin(a) * radius, -Math.cos(a) * radius];
 });
 
-function gem(g, filled) {
+function gem(g, filled, shine) {
   const layer = (dy, stroke, fill, edge) => {
     g.beginPath();
     for (const [x, y] of points) g.lineTo(x, y + dy);
@@ -244,29 +264,47 @@ function gem(g, filled) {
     g.fillStyle = facets[i];
     g.fill();
   }
+  if (shine > 0 && shine < 1) {
+    g.beginPath();
+    for (const [x, y] of points) g.lineTo(x, y);
+    g.closePath();
+    gleam(g, -40, -40, 80, 80, shine);
+  }
   sparkle(g, -14, -14, 7);
 }
 
 function stampStar(g, d, i, x, y, radius) {
-  const lead = clamp((d.elapsed - victoryBeats[i] + .118) / .118, 0, 1);
-  const landed = i < d.stampedStars;
-  const rebound = landed ? d.starAnims[i] : 0;
+  const age = d.elapsed - victoryBeats[i];
+  const lead = clamp(1 + age / .15, 0, 1);
   const tilt = (i - 1) * .17;
   g.save();
   g.translate(x, y);
   g.scale(radius / 40, radius / 40);
   g.rotate(tilt);
   gem(g, false);
-  if (i < d.stars && (landed || lead > 0)) {
-    const t = landed ? 1 : lead;
-    const spring = Math.cos(rebound * 9.4) * (1 - rebound) ** 3;
-    g.globalAlpha *= Math.min(1, t * 1.8);
-    g.translate(0, -(i === 1 ? 9 : 19) * (1 - t * t) + spring * 3);
-    g.rotate((1 - t) * (i === 0 ? .45 : -.45));
-    const size = 1 + (i === 1 ? .26 : .4) * (1 - t * t) - .11 * spring;
-    g.scale(size, size);
-    gem(g, true);
-    const flash = clamp((d.elapsed - victoryBeats[i]) / .38, 0, 1);
+  if (i < d.stars && lead > 0) {
+    if (age < .34) {
+      const band = g.createRadialGradient(0, 0, 18, 0, 0, 67);
+      band.addColorStop(0, '#fffac2');
+      band.addColorStop(.48, '#ffcb4177');
+      band.addColorStop(1, '#ffcb4100');
+      g.save();
+      g.globalAlpha *= lead * (1 - Math.max(age, 0) / .34) ** 2;
+      g.fillStyle = band;
+      g.fillRect(-67, -67, 134, 134);
+      g.restore();
+    }
+    // Accelerate into the setting, compress at contact, then spring back.
+    const drop = 1 - lead ** 3;
+    const rebound = clamp(age / .29, 0, 1);
+    const spring = age < 0 ? 0 : Math.cos(rebound * 10) * (1 - rebound) ** 3;
+    g.globalAlpha *= Math.min(1, lead * 1.8);
+    g.translate((i - 1) * 8 * drop, -(i === 1 ? 8 : 20) * drop + spring * 4);
+    g.rotate((1 - lead) * (i === 0 ? .4 : -.4));
+    const size = 1 + (i === 1 ? .22 : .36) * drop;
+    g.scale(size - .05 * spring, size - .16 * spring);
+    gem(g, true, (age - .13) / .33);
+    const flash = (age - .16) / .31;
     if (flash > 0 && flash < 1) {
       const shine = Math.sin(Math.PI * flash);
       sparkle(g, 21, -16, 15 * shine);
@@ -276,7 +314,31 @@ function stampStar(g, d, i, x, y, radius) {
   g.restore();
 }
 
+function recordSeal(g, x, y, age) {
+  if (age <= -.1) return;
+  const fall = clamp(1 + age / .1, 0, 1);
+  const hit = clamp(age / .24, 0, 1);
+  const bounce = age < 0 ? 0 : Math.cos(hit * 10) * (1 - hit) ** 3;
+  const size = 1 + .19 * (1 - fall ** 2) - .12 * bounce;
+  g.save();
+  g.globalAlpha *= Math.min(1, fall * 1.7);
+  g.translate(x, y - 9 * (1 - fall) + 2 * bounce);
+  g.rotate(-.16 - .18 * (1 - fall) + .05 * bounce);
+  g.scale(size, size);
+  rect(g, -29, -12, 58, 27, 6, '#aa3a0d');
+  rect(g, -29, -14, 58, 27, 6, red);
+  rect(g, -27.5, -12.5, 55, 24, 5, '#fff1af');
+  rect(g, -26, -11, 52, 21, 4, ['#b51e0a', '#ec3609']);
+  text(g, '新纪录', 0, 0, 14, '#fff6d3', 46, 1);
+  if (hit > 0 && hit < 1) {
+    sparkle(g, -25, -12, 8 * Math.sin(hit * Math.PI));
+    sparkle(g, 27, 11, 5 * Math.sin(hit * Math.PI));
+  }
+  g.restore();
+}
+
 function scoreCard(g, d, x, y, w) {
+  const { tally: scoreStart, settle: scoreStop, record: recordBeat } = settlementBeats;
   g.save();
   const rise = ease.outCubic(clamp((d.elapsed - .18) / .24, 0, 1));
   g.globalAlpha *= rise;
@@ -286,16 +348,27 @@ function scoreCard(g, d, x, y, w) {
   rect(g, 2, 2, w - 4, 112, 14, ['#fff9da', '#ffe8aa', '#ecc57d']);
   rect(g, 4, 4, w - 8, 108, 12, ['#fffff1', '#fff2cc', '#ffdda0']);
   const center = w * .5;
+  // Accelerate for 80% of the count, then brake with matching velocity.
+  // Round down until the stop so the true score lands on the last click.
+  const t = clamp((d.elapsed - scoreStart) / (scoreStop - scoreStart), 0, 1);
+  const progress = t < .8 ? t * t / .8 : 1 - (1 - t) ** 2 / .2;
+  const tenths = Math.round(d.score * 10);
+  const points = tenths % 10 ? (Math.floor(tenths * progress) / 10).toFixed(1)
+    : String(Math.floor(tenths / 10 * progress));
+  const settle = clamp((d.elapsed - scoreStop) / .23, 0, 1);
+  const pop = Math.sin(Math.PI * ease.outCubic(settle));
   for (const sign of [-1, 1]) {
-    rect(g, center + sign * 55 - 13, 18, 26, 1, .5, '#c48831');
-    rect(g, center + sign * 72 - 2, 16.5, 4, 4, 2, '#bd8024');
+    const span = 26 + 8 * pop;
+    const tip = center + sign * (46 + span);
+    rect(g, center + sign * (42 + span / 2) - span / 2, 18, span, 1, .5, '#c48831');
+    rect(g, tip - 2, 16.5, 4, 4, 2, '#bd8024');
+    if (pop > .001) sparkle(g, tip, 18.5, pop * 9);
   }
   text(g, '脑力积分', center, 19, 15, '#804717', 80);
-  const settle = clamp((d.elapsed - .89) / .24, 0, 1);
-  const size = 42 + 5 * Math.sin(settle * Math.PI);
-  const points = scoreText(d.rollScore);
-  text(g, points, center, 52, size, '#bc792a', w - 128);
-  text(g, points, center, 50, size, gradient(g, 30, 37, ['#068977', '#004a3e']), w - 128);
+  const size = 42 + 5 * pop;
+  const space = w - (d.isRecord ? 160 : 48);
+  text(g, points, center, 52, size, '#bc792a', space);
+  text(g, points, center, 50, size, gradient(g, 30, 37, ['#068977', '#004a3e']), space);
   rect(g, 8, 78, w - 16, 30, 8, ['#b7681c22', '#fffef15e']);
   rect(g, center - .5, 83, 1, 20, .5, '#bc7f3e77');
   for (const [cx, label, value] of [
@@ -305,19 +378,27 @@ function scoreCard(g, d, x, y, w) {
     text(g, label, cx - 29, 93, 13, '#85511a', 54);
     text(g, value, cx + 30, 93, 17, '#053f38', w * .25 - 12);
   }
-  if (d.isRecord && d.elapsed > .95) {
-    const t = clamp((d.elapsed - .95) / .115, 0, 1);
-    const size = 1 + .3 * (1 - t * t);
-    g.save();
-    g.globalAlpha *= Math.min(1, t * 1.75);
-    g.translate(w - 36, 38);
-    g.rotate(-.18);
-    g.scale(size, size);
-    rect(g, -30, -12, 60, 27, 7, '#ac340d');
-    rect(g, -28.5, -10.5, 57, 24, 5.5, '#ffeba9');
-    rect(g, -27.2, -9.2, 54.4, 21.4, 4.2, red);
-    text(g, '新纪录', 0, 1, 14, '#fffae0', 46);
-    g.restore();
+  if (d.isRecord) recordSeal(g, w - 40, 47, d.elapsed - recordBeat);
+  g.restore();
+}
+
+// Tile backs show the four occupied slots without inventing a hand.
+function fullTray(g, elapsed) {
+  const t = clamp((elapsed - .13) / .33, 0, 1);
+  g.save();
+  g.translate(176 + 5 * Math.sin(t * Math.PI * 5) * (1 - t) ** 2, 83);
+  rect(g, -68, -20, 136, 42, 10, gold);
+  rect(g, -66, -18, 132, 38, 8, ['#001d18', '#0d4739']);
+  for (let i = 0; i < 4; i++) {
+    const x = 32 * (i - 1.5);
+    const r = clamp((elapsed - .09 - .04 * i) / .2, 0, 1);
+    const y = -4 * Math.sin(Math.PI * r);
+    rect(g, x - 13, -15, 26, 32, 5, '#001d19');
+    rect(g, x - 12, y - 14, 24, 30, 4, ['#ffedaf', '#c07a33']);
+    rect(g, x - 12, y - 15, 24, 28, 4, cream);
+    rect(g, x - 10, y - 13, 20, 24, 3, emerald);
+    rect(g, x - 8, y - 11, 16, 20, 2, ['#075844', '#38c49a']);
+    sparkle(g, x, y - 1, 4);
   }
   g.restore();
 }
@@ -359,7 +440,7 @@ export function createDialogs(state, layout, hitZones) {
     panel(g, width, panelHeight, title);
   }
 
-  function button(g, id, label, x, y, w, h, paint = cream, size = 15) {
+  function button(g, id, label, x, y, w, h, paint = cream, size = 15, shine = 0) {
     touch(id, x - 2, y - 2, w + 4, h + 4);
     const pressed = state.pressedId === id;
     const r = Math.min(15, h / 3);
@@ -369,6 +450,7 @@ export function createDialogs(state, layout, hitZones) {
     rect(g, x, y + 1, w, h - 1, r, bottom);
     rect(g, x, faceY, w, h - 3, r, gold);
     rect(g, x + 1.6, faceY + 1.6, w - 3.2, h - 6.2, r - 1.6, paint);
+    if (shine && !pressed) gleam(g, x, faceY, w, h, shine);
     rect(g, x + 6, faceY + 3, w - 12, 1.5, 1, paint === cream ? '#ffffff' : '#ffffff70');
     if (paint === red) windowGlint(g, x + 12, faceY + 7);
     text(g, label, x + w / 2, faceY + (h - 3) / 2, size, paint === cream ? '#06483e' : '#fff3cc', w - 12, paint === red ? 2 : 0);
@@ -467,21 +549,7 @@ export function createDialogs(state, layout, hitZones) {
       const x = split ? 25 : 41;
       g.save();
       g.globalAlpha *= Math.min(1, drop * 3);
-      button(g, 'modal:next', '进入下一关', x, y, 270, 51, red, 22);
-      const gleam = clamp((d.elapsed - 1.25) / .33, 0, 1);
-      if (gleam > 0 && gleam < 1) {
-        g.save();
-        rect(g, x + 2, y + 2, 266, 44, 13, '#00000000');
-        g.clip();
-        const edge = x - 40 + gleam * 355;
-        const beam = g.createLinearGradient(edge - 26, y, edge + 20, y + 16);
-        beam.addColorStop(0, '#fff9dd00');
-        beam.addColorStop(.57, '#fff9dd6b');
-        beam.addColorStop(1, '#fff9dd00');
-        g.fillStyle = beam;
-        g.fillRect(x, y, 270, 51);
-        g.restore();
-      }
+      button(g, 'modal:next', '进入下一关', x, y, 270, 51, red, 22, (d.elapsed - 1.25) / .33);
       const sy = split ? y : y + 59;
       button(g, 'modal:replay', '重玩本关', split ? 306 : 41, sy, 130, split ? 51 : 38, cream, 16);
       button(g, 'modal:home', '主界面', split ? 443 : 181, sy, split ? 126 : 130, split ? 51 : 38, cream, 16);
@@ -492,11 +560,14 @@ export function createDialogs(state, layout, hitZones) {
 
   function paintLostModal(g) {
     start(g, '玉槽已满');
-    text(g, '四格都满了，还没凑成对子', 176, 88, 19, '#fff6d7', 300);
-    text(g, '把槽里的牌送回桌面，就能继续玩。', 176, 117, 15, '#f9dba0', 300);
-    button(g, 'modal:revive', '腾空续局', 51, 144, 250, 47, red, 19);
-    button(g, 'modal:replay', '重开本关', 51, 199, 121, 36, cream, 15);
-    button(g, 'modal:home', '主界面', 180, 199, 121, 36, cream, 15);
+    const elapsed = state.lostElapsed;
+    fullTray(g, elapsed);
+    text(g, '四格都满了，还没凑成对子', 176, 129, 19, '#fff6d7', 300);
+    text(g, '把槽里的牌送回桌面，就能继续玩。', 176, 158, 15, '#f9dba0', 300);
+    const shine = (elapsed - .30) / (reviveGleamEnd - .30);
+    button(g, 'modal:revive', '腾空续局', 51, 187, 250, 47, red, 19, shine);
+    button(g, 'modal:replay', '重开本关', 51, 242, 121, 36, cream, 15);
+    button(g, 'modal:home', '主界面', 180, 242, 121, 36, cream, 15);
     g.restore();
   }
 
