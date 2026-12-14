@@ -16,6 +16,6 @@ const server=http.createServer((request,response)=>{
 });
 server.listen(Number(process.env.PORT ?? 4317),'127.0.0.1',()=>{
   const url='http://127.0.0.1:'+server.address().port;
-  console.log('叠玉牌室  '+url);
+  console.log('3D消麻将  '+url);
   if(process.argv.includes('--open')&&process.platform==='win32')spawn('rundll32.exe',['url.dll,FileProtocolHandler',url],{stdio:'ignore'});
 });

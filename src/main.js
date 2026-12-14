@@ -420,5 +420,5 @@ async function boot() {
 }
 
 boot().catch(error => {
-  console.error('叠玉牌室启动失败:', error);
+  console.error('3D消麻将启动失败:', error);
 });

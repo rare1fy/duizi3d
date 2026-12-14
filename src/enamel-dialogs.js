@@ -267,7 +267,7 @@ export function createDialogs(state, layout, hitZones) {
 
   function paintSettingsModal(g) {
     const d = state.settingsDraft;
-    start(g, '牌室设置');
+    start(g, '3D消麻将');
     const secondColumn = wide ? 322 : 0;
     const heading = (label, y, column = 0) => {
       text(g, label, column + 54, y, 14, '#ffebac', 63);

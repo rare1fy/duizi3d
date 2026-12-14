@@ -1,7 +1,7 @@
 {
   "version": "0.2.0",
   "configurations": [{
-    "name": "打开 3D 牌桌",
+    "name": "打开 3D消麻将",
     "type": "node",
     "request": "launch",
     "program": "${workspaceFolder}/serve.mjs",
