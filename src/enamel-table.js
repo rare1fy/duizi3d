@@ -1,4 +1,3 @@
-import { ruyiPlaque } from './enamel-dialogs.js';
 import * as THREE from 'three';
 import { createOffscreenCanvas, loadImage } from './platform.js';
 import { projectedTileRatio } from './jade-model.js';
@@ -159,12 +158,6 @@ function paintTable(canvas, art, cloth, layout) {
       c.lineTo(18,490); c.quadraticCurveTo(22,441,72,440); c.closePath();
     },24);
   }
-  c.save();
-  const pl = layout.levelPlaque;
-  c.translate(pl.x + pl.w/2,pl.y + pl.h/2);
-  c.scale(pl.scale * 1.42,pl.scale * 1.72);
-  ruyiPlaque(c);
-  c.restore();
   if (cloth) {
     c.save();
     c.translate(stageX,boardY);

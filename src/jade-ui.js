@@ -1,4 +1,6 @@
-import { createDialogs } from './enamel-dialogs.js';
+import { createDialogs, ruyiPlaque } from './enamel-dialogs.js';
+import { paintAlbum } from './jade-album.js';
+import { paintLevels } from './jade-levels.js';
 import { tableLayout } from './enamel-table.js';
 import * as THREE from 'three';
 import { createOffscreenCanvas } from './platform.js';
@@ -53,16 +55,13 @@ function raised(g, text, x, y, size, width, depth = .065) {
 }
 
 function paintControls(g, layout, state, hits, art) {
-  const {sx,toolButtons,levelPlaque,scorePlaque,progress,soundBtn} = layout;
+  const {sx,toolButtons,scorePlaque,progress,soundBtn} = layout;
   function anchor(r) {
     g.save();
     g.translate(r.x,r.y);
     g.scale(r.scale,r.scale);
     g.translate(-r.ax,-r.ay);
   }
-  anchor(levelPlaque);
-  raised(g,'第' + state.level + '关',426,60,45,173,.085);
-  g.restore();
   anchor(scorePlaque);
   if (state.scorePop) {
     g.save();
@@ -176,6 +175,10 @@ export function createJadeUI(overlayScene, art) {
   frontMesh.renderOrder = 27;
   frontMesh.frustumCulled = false;
   overlayScene.add(frontMesh);
+  const modalScene = new THREE.Scene();
+  const modalCamera = new THREE.OrthographicCamera(-.5,.5,.5,-.5,0,10);
+  modalCamera.position.z = 1;
+  modalScene.add(new THREE.Mesh(quadGeo, frontMat));
 
   let vp = { width: 390, height: 844, dpr: 2, safeTop: 12, safeBottom: 10, capsule: null };
   let layout = {};
@@ -197,6 +200,9 @@ export function createJadeUI(overlayScene, art) {
     toast: null,
     modal: null,
     modalAnim: 0,
+    dismiss: null,
+    pageAnim: 1,
+    direction: 1,
     winData: null,
     settingsDraft: null,
     pressedId: null,
@@ -246,8 +252,27 @@ export function createJadeUI(overlayScene, art) {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, layout.W, layout.H);
 
-    paintControls(g,layout,state,hitZones,art);
-    if (state.intro && !state.modal) {
+    if (!state.home) paintControls(g,layout,state,hitZones,art);
+    // The travelling plaque becomes the HUD itself. Its lettering always
+    // uses a uniform scale even when the frame settles into a wider slot.
+    if (!state.home) {
+      const p=state.arrival ? clamp((state.arrival-.42)/.36,0,1) : 1;
+      const u=p*p*(3-2*p);
+      const dst=layout.levelPlaque;
+      const start=Math.min(layout.field.width/302,layout.H/464)*(1-u);
+      const end=dst.scale*u;
+      g.save();
+      g.translate(layout.W*.5*(1-u)+(dst.x+dst.w*.5)*u,layout.H*.47*(1-u)+(dst.y+dst.h*.5)*u);
+      g.save();
+      g.scale(start+1.42*end,start+1.72*end);
+      ruyiPlaque(g);
+      g.restore();
+      const size=start*32+end*45;
+      g.scale(size/45,size/45);
+      raised(g,'第'+state.level+'关',0,0,45,173,.085);
+      g.restore();
+    }
+    if (state.intro && !state.arrival && !state.modal && !state.home) {
       const k = clamp(state.intro.t / state.intro.dur, 0, 1);
       g.save();
       g.globalAlpha = Math.min(1,k * 8,(1-k) * 4);
@@ -256,7 +281,7 @@ export function createJadeUI(overlayScene, art) {
       g.restore();
     }
 
-    if (state.toast && !state.modal) {
+    if (state.toast && !state.modal && !state.home) {
       const k = clamp(state.toast.t / state.toast.dur, 0, 1);
       const alpha = k < 0.12 ? k / 0.12 : k > 0.78 ? (1 - k) / 0.22 : 1;
       g.save();
@@ -275,14 +300,26 @@ export function createJadeUI(overlayScene, art) {
     }
 
     if (state.modal) {
-      const {paintWinModal,paintLostModal,paintSettingsModal} = createDialogs(state,layout,hitZones);
-      const dimAlpha = clamp(state.modalAnim, 0, 1) * 0.74;
+      const exit = (state.dismiss?.t ?? 0) ** 2;
+      const dimAlpha = clamp(state.modalAnim, 0, 1) * 0.74 * (1-exit);
       g.fillStyle = `rgba(6, 20, 14, ${dimAlpha})`;
       g.fillRect(0, 0, layout.W, layout.H);
 
-      if (state.modal === 'win' && state.winData) paintWinModal(g);
-      else if (state.modal === 'lost') paintLostModal(g);
-      else if (state.modal === 'settings' && state.settingsDraft) paintSettingsModal(g);
+      g.save();
+      if (exit) {
+        g.globalAlpha = 1-exit;
+        g.translate(layout.W*.05*exit, layout.H*.066*exit);
+        g.scale(1-.1*exit, 1-.1*exit);
+      }
+      if (state.modal === 'album') paintAlbum(g,layout,state,hitZones,state.art);
+      else if (state.modal === 'levels') paintLevels(g,layout,state,hitZones);
+      else {
+        const dialogs=createDialogs(state,layout,hitZones);
+        if (state.modal === 'win' && state.winData) dialogs.paintWinModal(g);
+        else if (state.modal === 'lost') dialogs.paintLostModal(g);
+        else if (state.modal === 'settings' && state.settingsDraft) dialogs.paintSettingsModal(g);
+      }
+      g.restore();
     }
 
     frontTex.needsUpdate = true;
@@ -290,6 +327,20 @@ export function createJadeUI(overlayScene, art) {
 
   function update(rdt, onStarStamp, reduced) {
     let active = false;
+    if (state.dismiss) {
+      state.dismiss.t += rdt / .145;
+      if (reduced || state.dismiss.t >= 1) {
+        const { done } = state.dismiss;
+        closeModal();
+        done?.();
+      }
+      frontDirty = active = true;
+    }
+    if (state.arrival) {
+      state.arrival += rdt;
+      if (state.arrival >= .79 || reduced) state.arrival=0;
+      frontDirty = active = true;
+    }
     if (state.released) {
       state.released.t += rdt;
       if (reduced || state.released.t >= .24) state.released = null;
@@ -313,7 +364,7 @@ export function createJadeUI(overlayScene, art) {
       active = true;
     }
 
-    if (state.intro) {
+    if (state.intro && !state.arrival && !state.home && !state.modal) {
       state.intro.t += rdt;
       if (state.intro.t >= state.intro.dur) state.intro = null;
       frontDirty = true;
@@ -328,8 +379,12 @@ export function createJadeUI(overlayScene, art) {
     }
 
     if (state.modal) {
-      if (state.modalAnim < 1) {
-        state.modalAnim = Math.min(1, state.modalAnim + rdt * 3.8);
+      if (state.pageAnim < 1) {
+        state.pageAnim = reduced ? 1 : Math.min(1, state.pageAnim + rdt / .24);
+        frontDirty = active = true;
+      }
+      if (state.modalAnim < 1 && !state.dismiss) {
+        state.modalAnim = reduced ? 1 : Math.min(1, state.modalAnim + rdt * 3.8);
         frontDirty = true;
         active = true;
       }
@@ -367,6 +422,7 @@ export function createJadeUI(overlayScene, art) {
   }
 
   function hitTest(x, y) {
+    if (state.dismiss) return null;
     for (let i = hitZones.length - 1; i >= 0; i--) {
       const z = hitZones[i];
       if (x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h) return z.id;
@@ -414,10 +470,38 @@ export function createJadeUI(overlayScene, art) {
   function openLost() { state.modal = 'lost'; state.modalAnim = 0; frontDirty = true; }
   function openSettings(draft) { state.modal = 'settings'; state.modalAnim = 0; state.settingsDraft = { ...draft }; frontDirty = true; }
   function updateSettingsDraft(patch) { if (!state.settingsDraft) return; Object.assign(state.settingsDraft, patch); frontDirty = true; }
-  function closeModal() { state.modal = null; state.winData = null; state.settingsDraft = null; frontDirty = true; }
+  function closeModal() {
+    state.modal = state.winData = state.settingsDraft = state.dismiss = null;
+    state.pageAnim = 1;
+    hitZones = [];
+    frontDirty = true;
+  }
+  function dismissModal(done) {
+    if (state.modal && !state.dismiss) state.dismiss = { t: 0, done };
+  }
 
   return {
     computeLayout,
+    setHome(value) { state.home=value; state.arrival=0; state.pressedId=null; frontDirty=true; hitZones=[]; },
+    arrival() { state.arrival=.001; frontDirty=true; },
+    drawHomeModal(renderer) { if(state.modal) renderer.render(modalScene,modalCamera); },
+    album(sheet,index) {
+      if (state.modal!=='album') state.modalAnim=0;
+      else if (state.albumIndex!==index) {
+        const step=index-state.albumIndex;
+        state.direction=Math.sign(step)*(Math.abs(step)===41 ? -1 : 1);
+        state.pageAnim=0;
+      }
+      state.art=sheet; state.modal='album'; state.albumIndex=index; frontDirty=true;
+    },
+    levels(data) {
+      if (state.modal!=='levels') state.modalAnim=0;
+      else if (state.levels.page!==data.page) {
+        state.direction=Math.sign(data.page-state.levels.page);
+        state.pageAnim=0;
+      }
+      state.modal='levels'; state.levels=data; frontDirty=true;
+    },
     update,
     hitTest,
     setPressed,
@@ -441,9 +525,10 @@ export function createJadeUI(overlayScene, art) {
     openSettings,
     updateSettingsDraft,
     closeModal,
+    dismissModal,
     getLayout: () => layout,
     getModal: () => state.modal,
-    getSettingsDraft: () => state.settingsDraft,
+    getSettingsDraft: () => state.dismiss ? null : state.settingsDraft,
     slotRect: i => layout.slots?.[i] || null,
     allSlots: () => layout.slots || [],
     scoreTarget: () => layout.scorePlaque

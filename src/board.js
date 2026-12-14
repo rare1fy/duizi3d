@@ -4,6 +4,8 @@ import { tileFlights } from './jade-flight.js';
 import { createClock, clamp, ease, damp } from './jade-clock.js';
 import { createBoardVfx } from './jade-vfx.js';
 import { tableSurface } from './enamel-table.js';
+import { createCourt } from './jade-court.js';
+import { createJadeGate } from './jade-gate.js';
 import { getViewportMetrics, prefersReducedMotion, bindCanvasInput, onAppVisibility } from './platform.js';
 export { atlas } from './jade-atlas.js';
 
@@ -38,6 +40,31 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
   let queued = false, resting = true, isVisible = true, lastNow = performance.now();
   let shuffleStart = -10, shakeBad = { id: null, time: -10 };
   const impacts = [];
+  const gate = createJadeGate();
+  let court, atHome=false, cut=null;
+
+  function transition(commit, onReady) {
+    if (cut) return;
+    if (isReduced()) { commit(); onReady?.(); request(); return; }
+    gate.prepare(vp);
+    uiGesture=null;
+    ui.setPressed(null);
+    cut={t:0, commit, onReady};
+    hooks.onGate?.();
+    request();
+  }
+
+  function setHome(value, level, sound, resume) {
+    atHome=value;
+    ui.setHome(value);
+    gesture=uiGesture=null;
+    hoveredId=keyboard=null;
+    if (value) {
+      court ??= createCourt(art);
+      court.enter(level,sound,resume);
+    }
+    request();
+  }
 
   function isReduced() {
     return prefersReducedMotion();
@@ -304,11 +331,40 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
   function draw(now) {
     queued = false;
-    if (!batch) return;
+    if (!batch && !atHome) return;
     const rawDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
     lastNow = now;
-    const { dt, rdt } = clock.tick(rawDt);
     renderer.clear();
+    if (atHome) {
+      const reduced=isReduced();
+      court.draw(renderer,vp,rawDt,reduced,cut?.commit ? Math.min(1,cut.t/.30) : 0);
+      const moving=ui.update(rawDt,null,reduced);
+      ui.drawHomeModal(renderer);
+      if (moving || (!reduced && !ui.getModal())) request();
+    } else {
+      drawBoard(rawDt);
+    }
+    if (cut) {
+      const c=cut;
+      c.t+=rawDt;
+      // Render a completely closed frame before replacing the active scene.
+      const k=clamp(c.t<.30?c.t/.30:1-(c.t-.40)/.43,0,1);
+      gate.draw(renderer,vp,k*k*(3-2*k),c.t);
+      if (c.t>=.30 && c.commit) {
+        c.commit();
+        c.commit=null;
+      }
+      if (c.t>=.83) {
+        cut=null;
+        c.onReady?.();
+      }
+      request();
+    }
+    resting = !queued;
+  }
+
+  function drawBoard(rawDt) {
+    const { dt, rdt } = clock.tick(rawDt);
     applyCameraPose();
     const boardAnim = writeInstances(dt, rdt);
     const vfx3dActive = boardVfx.update(dt, rdt);
@@ -323,7 +379,6 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     if (boardAnim || vfx3dActive || flightActive || clock.active() || ids.length < nodes.size) {
       request();
     }
-    resting = !queued;
   }
 
   function pose() {
@@ -418,6 +473,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     const padX = Math.max(1.85, (box.max.x - box.min.x) * 0.5 + 0.025);
     const padZ = Math.max(1.4, (box.max.z - box.min.z) * 0.5 + 0.025);
     fitPoints.push(...corners(new THREE.Vector3(target.x, 0, target.z), padX, padZ, tileSize.thickness));
+    if (cut) ui.arrival();
     pose();
   }
 
@@ -489,7 +545,7 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
         node = {
           object: new THREE.Object3D(),
           base: pos,
-          enter: isInitialDeal ? gTime + stagger : -1,
+          enter: isInitialDeal ? gTime + stagger + (cut ? .46 : 0) : -1,
           shufDelay: .196 * sweep + .03 * tile.z / Math.max(1, maxZ),
           lift: 0,
           dealLanded: !isInitialDeal,
@@ -598,20 +654,29 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
     request();
   }
 
+  function buttonAt(p) {
+    return atHome && !ui.getModal() ? court.hit(p.x,p.y) : ui.hitTest(p.x,p.y);
+  }
+  function press(id) {
+    if (atHome && !ui.getModal()) court.press(id);
+    else ui.setPressed(id);
+  }
+
   bindCanvasInput(canvas, {
     down(p) {
+      if (cut || uiGesture || gesture) return;
       hooks.onInteract?.();
       // 1. Check Canvas UI / Modal buttons first!
-      const btn = ui.hitTest(p.x, p.y);
+      const btn = buttonAt(p);
       if (btn) {
         uiGesture = { id: btn, pointerId: p.id };
-        ui.setPressed(btn);
+        press(btn);
         hooks.onUiPress?.(btn, p.x);
         request();
         return;
       }
       // If a modal is open, swallow clicks outside buttons (zero input leak to 3D board!)
-      if (ui.getModal()) return;
+      if (atHome || ui.getModal()) return;
 
       // 2. Otherwise raycast 3D mahjong board!
       if (gesture) return;
@@ -622,12 +687,14 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
       request();
     },
     move(p) {
+      if (cut) return;
       if (uiGesture && p.id === uiGesture.pointerId) {
-        const cur = ui.hitTest(p.x, p.y);
-        ui.setPressed(cur === uiGesture.id ? uiGesture.id : null);
+        const cur = buttonAt(p);
+        press(cur === uiGesture.id ? uiGesture.id : null);
         request();
         return;
       }
+      if (atHome) return;
       if (gesture && p.id === gesture.pointerId) {
         const dx = p.x - gesture.x;
         const dy = p.y - gesture.y;
@@ -676,10 +743,11 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
       }
     },
     up(p, cancelled) {
+      if (cut) return;
       if (uiGesture && p.id === uiGesture.pointerId) {
-        const fired = !cancelled && ui.hitTest(p.x, p.y) === uiGesture.id ? uiGesture.id : null;
+        const fired = !cancelled && buttonAt(p) === uiGesture.id ? uiGesture.id : null;
         uiGesture = null;
-        ui.setPressed(null);
+        press(null);
         request();
         if (fired) hooks.onAction?.(fired, p.x);
         return;
@@ -711,7 +779,20 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
       }
     },
     key(event) {
+      if (cut || event.repeat) return;
+      if (event.key==='Escape' && ['album','levels','settings'].includes(ui.getModal())) {
+        hooks.onAction?.(ui.getModal()==='settings'?'set:cancel':ui.getModal()+':close');
+        return;
+      }
       if (ui.getModal()) return;
+      if (atHome) {
+        if (event.key==='Enter' || event.key===' ') {
+          event.preventDefault();
+          hooks.onInteract?.();
+          hooks.onAction?.('home:play');
+        }
+        return;
+      }
       if (!legal.length) return;
       if (event.key === 'Enter' && keyboard != null) {
         event.preventDefault();
@@ -737,6 +818,10 @@ export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
 
   return {
     frame,
+    transition, setHome,
+    isHome: () => atHome,
+    refreshHome(level, sound, resume) { court.sync(level,sound,resume); request(); },
+    turnTiles() { court.turn(); request(); },
     sync,
     screen,
     ui,

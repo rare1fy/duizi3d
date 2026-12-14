@@ -11,3 +11,22 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#071a13}
   touch-action:none
 }
 @font-face{font-family:EnamelRounded;src:url('./data/BrimBreezeRounded-Heavy.woff2') format('woff2');font-weight:700 900;font-display:swap}
+#loading{
+  position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:32px;
+  background:radial-gradient(ellipse at 50% 44%,#0d836c,#005245 42%,#05271f 86%);
+  color:#ffe8a5;text-shadow:0 2px 2px #00271c;font:bold 15px system-ui,sans-serif;
+  pointer-events:none;letter-spacing:.22em
+}
+#loading div{display:flex;gap:7px}
+#loading i{
+  display:grid;place-items:center;width:44px;height:56px;
+  border:2px solid #fff9e6;border-radius:9px;
+  background:linear-gradient(130deg,#fffef2,#ffedcd 70%,#f8d9a5);
+  box-shadow:0 3px #e49842,0 5px #ffdf86,0 10px #038364,0 12px #01432f,0 18px 12px #032c26a6;
+  color:#02724b;text-shadow:0 1px #e3a951;font:900 29px serif;letter-spacing:0;
+  animation:lay 1.32s ease-in-out infinite
+}
+#loading i:nth-child(2){color:#c42e16;animation-delay:.12s}
+#loading i:last-child{animation-delay:.24s}
+@keyframes lay{0%,42%,100%{transform:translateY(0)}21%{transform:translateY(-11px)}}
+@media(prefers-reduced-motion:reduce){#loading i{animation:none}}

@@ -61,10 +61,11 @@ function updateRackResonance(boardTileId) {
 
 function start() {
   effects.clear();
-  sound.clear();
+  sound.clear(true);
   sound.setEnabled(prefs.sound);
   sound.setAmbience(prefs.ambience);
   setHapticsEnabled(prefs.haptics !== false);
+  stage.setHome(false);
   stage.ui.closeModal();
   stage.ui.resetFeedback();
   if (lease) { lease.release(); lease = null; }
@@ -82,7 +83,40 @@ function start() {
   save();
 }
 
+function enterCourt() {
+  stage.ui.closeModal();
+  if (game && game.session.getState().status!=='playing') {
+    if (game.session.getState().status==='won') prefs.number=game.next();
+    game=null;
+    save();
+  }
+  stage.setHome(true,prefs.number,prefs.sound,!!game);
+}
+
+function deal(number) {
+  stage.transition(() => {
+    prefs.number=number;
+    start();
+  });
+}
+
+function openLevels(page=clampPage(prefs.number)) {
+  const records={};
+  if (!showcase) for(let n=page*20+1;n<=page*20+20;n++){
+    const best=storage.get(['jade-result',prefs.variant,prefs.marker,n].join(':'));
+    if (best) records[n]=best;
+  }
+  stage.ui.levels({page,number:prefs.number,records});
+  stage.request();
+}
+
+function clampPage(number) { return Math.min(4,Math.floor((number-1)/20)); }
+
 function refresh() {
+  if (stage?.isHome()) {
+    stage.refreshHome(prefs.number,prefs.sound,!!game);
+    return;
+  }
   if (!game || !stage) return;
   const state = game.session.getState();
   // Always gracefully recess blocked tiles so multi-layer stacks read crisply on mobile screens
@@ -114,7 +148,7 @@ function refresh() {
 
 function act(id) {
   const before = game.session.getState();
-  if (stage.ui.getModal() || before.status !== 'playing') return;
+  if (stage.isHome() || stage.ui.getModal() || before.status !== 'playing') return;
   const move = game.session.clickTile(id);
   marks = [];
   markedSlots = [];
@@ -169,9 +203,8 @@ function ending() {
   if (!showcase) storage.set(recordKey, current);
 
   if (game.level.victoryResultMode === 'skip') {
-    prefs.number = game.next();
-    start();
     sound.playWinFanfare();
+    deal(game.next());
     return;
   }
 
@@ -190,8 +223,10 @@ function ending() {
 }
 
 function openSettingsSheet() {
-  if (!game || game.session.getState().status !== 'playing') return;
-  lease = game.session.acquireElapsedTimerPause();
+  if (!stage.isHome()) {
+    if (!game || game.session.getState().status !== 'playing') return;
+    lease = game.session.acquireElapsedTimerPause();
+  }
   const skins = config.mainLevelThemeSkins.filter(row => row.kind === 'tile');
   const backgrounds = config.mainLevelThemeSkins.filter(row => row.kind === 'background');
   stage.ui.openSettings({
@@ -209,8 +244,9 @@ function openSettingsSheet() {
 }
 
 function closeSettingsSheet() {
-  stage.ui.closeModal();
-  if (lease) { lease.release(); lease = null; }
+  stage.ui.dismissModal(() => {
+    if (!stage.isHome() && lease) { lease.release(); lease = null; }
+  });
   stage.setTheme(prefs.background);
   stage.request();
 }
@@ -220,6 +256,42 @@ async function handleAction(actionId, x) {
   sound.unlock();
   sound.playUiTap(x);
   haptic('light');
+
+  if (actionId==='home:play') {
+    if (!game) deal(prefs.number);
+    else stage.transition(()=>{
+      stage.setHome(false);
+      refresh();
+    },()=>{
+      // Keep the timer paused until the doors release input.
+      lease?.release();
+      lease=null;
+    });
+    return;
+  }
+  if (actionId==='set:home' || actionId==='modal:home') {
+    stage.setTheme(prefs.background);
+    stage.transition(enterCourt);
+    return;
+  }
+  if (actionId==='home:turn') {
+    stage.turnTiles();
+    sound.play('rack',{gain:.48,delay:.14});
+    return;
+  }
+  if (actionId==='home:levels') { openLevels(); return; }
+  if (actionId.startsWith('levels:page:')) { openLevels(Number(actionId.slice(12))); return; }
+  if (actionId.startsWith('levels:go:')) { deal(Number(actionId.slice(10))); return; }
+  if (actionId==='album:close'||actionId==='levels:close') {
+    stage.ui.dismissModal();
+    stage.request();
+    return;
+  }
+  if (actionId==='home:album'||actionId.startsWith('album:')) {
+    stage.ui.album(art,actionId==='home:album'?9:Number(actionId.slice(6)));
+    stage.request();
+    return;
+  }
 
   if (actionId === 'sound') {
     prefs.sound = !prefs.sound;
@@ -277,12 +349,11 @@ async function handleAction(actionId, x) {
 
   // Modal actions
   if (actionId === 'modal:next') {
-    prefs.number = game.next();
-    start();
+    deal(game.next());
     return;
   }
   if (actionId === 'modal:replay') {
-    start();
+    deal(prefs.number);
     return;
   }
   if (actionId === 'modal:revive') {
@@ -303,14 +374,17 @@ async function handleAction(actionId, x) {
     return;
   }
   if (actionId === 'set:apply') {
-    config = await readConfig(draft.variant);
+    const variant = draft.variant;
+    const nextConfig = await readConfig(variant);
+    if (stage.ui.getSettingsDraft() !== draft || draft.variant !== variant) return;
+    config = nextConfig;
     Object.assign(prefs, {
       variant: draft.variant,
       number: Math.max(1, Math.min(9999, draft.number)),
       skin: draft.skin,
       background: draft.background,
     });
-    start();
+    deal(prefs.number);
     return;
   }
   if (actionId === 'set:lv5') {
@@ -331,9 +405,11 @@ async function handleAction(actionId, x) {
     stage.setTheme(bg); // Live WebGL background preview!
   } else if (actionId.startsWith('set:var:')) {
     const v = actionId.slice(8);
+    stage.ui.updateSettingsDraft({variant: v});
+    stage.request();
     const nextCfg = await readConfig(v);
+    if (stage.ui.getSettingsDraft() !== draft || draft.variant !== v) return;
     stage.ui.updateSettingsDraft({
-      variant: v,
       skins: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'tile'),
       backgrounds: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'background'),
     });
@@ -356,11 +432,13 @@ async function boot() {
   const canvas = isWeChat ? GameGlobal.canvas : document.getElementById('game');
   const font = !isWeChat && document.fonts
     ? document.fonts.load('900 20px EnamelRounded').catch(() => {}) : Promise.resolve();
-  let table;
-  [config, art, table] = await Promise.all([
-    readConfig(prefs.variant), font.then(() => atlas()), loadImage('./data/enamel-table.png'), sound.ready,
+  let table,court,wide,title;
+  [config, art, table,court,wide,title] = await Promise.all([
+    readConfig(prefs.variant), font.then(() => atlas()), loadImage('./data/enamel-table.png'),
+    loadImage('./data/jade-court.webp'), loadImage('./data/jade-court-wide.webp'),
+    loadImage('./data/jade-title.webp'), sound.ready,
   ]);
-  art.table = table;
+  Object.assign(art,{table,court,wide,title});
   stage = board(
     canvas,
     art,
@@ -385,6 +463,7 @@ async function boot() {
       onInteract() {
         sound.unlock();
       },
+      onGate() { sound.play('gate',{jitter:0}); },
       onUiPress(btn, x) {
         sound.playTouch(x);
       },
@@ -417,9 +496,19 @@ async function boot() {
       },
     }
   );
-  start();
+  if (showcase) start();
+  else {
+    sound.setEnabled(prefs.sound);
+    sound.setAmbience(prefs.ambience);
+    enterCourt();
+  }
+  if (!isWeChat) requestAnimationFrame(() => document.getElementById('loading')?.remove());
 }
 
 boot().catch(error => {
+  if (!isWeChat) {
+    const message=document.querySelector('#loading span');
+    if (message) message.textContent='加载失败，请刷新重试';
+  }
   console.error('3D消麻将启动失败:', error);
 });

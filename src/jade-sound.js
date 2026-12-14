@@ -3,12 +3,13 @@ import { isWeChat, onAppVisibility } from './platform.js';
 // Short, close-miked Foley, generated locally with Stable Audio 3 Medium.
 // All attacks, rebounds and their relative timing are in the samples.
 const takes = {
+  gate: ['gate'],
   touch: ['touch-a', 'touch-b'], lift: ['lift', 'lift-b'],
   rack: ['rack-a', 'rack-b'], pair: ['pair-a', 'pair-b', 'pair-c', 'pair-d'],
   crack: ['crack-a', 'crack-b'], ring: ['ring'], shuffle: ['shuffle'], win: ['win'],
 };
-const level = { touch: .40, lift: .34, rack: .51, pair: .96, crack: .47, ring: .15, shuffle: .46, win: .30 };
-const priority = { touch: 0, lift: 1, rack: 2, pair: 3, crack: 2, ring: 1, shuffle: 1, win: 4 };
+const level = { gate: .32, touch: .40, lift: .34, rack: .51, pair: .96, crack: .47, ring: .15, shuffle: .46, win: .30 };
+const priority = { gate: 4, touch: 0, lift: 1, rack: 2, pair: 3, crack: 2, ring: 1, shuffle: 1, win: 4 };
 const polyphony = { crack: 2, ring: 3, shuffle: 1, win: 1 };
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -317,11 +318,11 @@ export function jadeSound(getWidth = () => 390, prewarm = false) {
     play('win', { jitter: 0 });
   }
 
-  function clear() {
+  function clear(keepGate=false) {
     generation++;
     firstImpactAt = 0;
     lastStart.clear();
-    for (const voice of voices) voice.fade();
+    for (const voice of voices) if (!keepGate || voice.cue!=='gate') voice.fade();
   }
 
   return {

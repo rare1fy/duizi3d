@@ -306,8 +306,9 @@ export function createDialogs(state, layout, hitZones) {
       const status = muted ? '暂停' : d[key] ? '开' : '关';
       button(g, 'set:' + key, label + '  ' + status, x, wide ? 221 : 408, w, 37, d[key] && !muted ? emerald : cream);
     }
-    button(g, 'set:cancel', '继续本局', width / 2 - 151, height - 72, 130, 45, cream, 17);
-    button(g, 'set:apply', '按设置开局', width / 2 - 13, height - 72, 164, 45, red, 18);
+    if (!state.home) button(g, 'set:home', '主界面', width / 2 - 151, height - 72, 74, 45, cream, 15);
+    button(g, 'set:cancel', state.home ? '返回' : '继续本局', width / 2 - (state.home ? 151 : 71), height - 72, state.home ? 124 : 98, 45, cream, 16);
+    button(g, 'set:apply', '按设置开局', width / 2 + (state.home ? -19 : 33), height - 72, state.home ? 170 : 118, 45, red, 16);
     g.restore();
   }
 
@@ -336,7 +337,8 @@ export function createDialogs(state, layout, hitZones) {
       text(g, value, x, 205, 22, '#fff5ce', 90);
     });
     button(g, 'modal:next', '进入下一关', 51, 238, 250, 45, red, 19);
-    button(g, 'modal:replay', '重玩本关', 74, 289, 204, 34, cream, 15);
+    button(g, 'modal:replay', '重玩本关', 51, 289, 121, 34, cream, 15);
+    button(g, 'modal:home', '主界面', 180, 289, 121, 34, cream, 15);
     g.restore();
   }
 
@@ -345,7 +347,8 @@ export function createDialogs(state, layout, hitZones) {
     text(g, '四格都满了，还没凑成对子', 176, 88, 19, '#fff6d7', 300);
     text(g, '把槽里的牌送回桌面，就能继续玩。', 176, 117, 15, '#f9dba0', 300);
     button(g, 'modal:revive', '腾空续局', 51, 144, 250, 47, red, 19);
-    button(g, 'modal:replay', '重开本关', 74, 199, 204, 36, cream, 15);
+    button(g, 'modal:replay', '重开本关', 51, 199, 121, 36, cream, 15);
+    button(g, 'modal:home', '主界面', 180, 199, 121, 36, cream, 15);
     g.restore();
   }
 
