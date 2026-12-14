@@ -1,0 +1,424 @@
+import { board, atlas } from './board.js';
+import { rules, createGame } from './play.js';
+import { load } from './modules.js';
+import { jadeFeedback } from './jade-fx.js';
+import { jadeSound } from './jade-sound.js';
+import { haptic } from './jade-clock.js';
+import { isWeChat, storage, setHapticsEnabled, isHapticsEnabled, loadImage } from './platform.js';
+
+const configs = new Map();
+const showcase = !isWeChat && typeof location !== 'undefined' && new URLSearchParams(location.search).get('table') === 'jade';
+let stage = null;
+
+let config, game, art, lease = null, pending = 0, marks = [], markedSlots = [], bad = null;
+let prefs = { variant: 'a', number: 1, marker: '', skin: 'enamel', background: 'background-1', sound: true, haptics: true };
+if (!showcase) {
+  const saved = storage.get('jade-table-v3');
+  const legacy = storage.get('jade-table-v2') || storage.get('jade-table-v1');
+  if (!saved && legacy) Object.assign(prefs,legacy,{skin: legacy.skin && legacy.skin !== 'basic' ? legacy.skin : 'enamel'});
+  if (saved && typeof saved === 'object') Object.assign(prefs, saved);
+}
+if (showcase) prefs.number = 5;
+setHapticsEnabled(prefs.haptics !== false);
+const sound = jadeSound(() => stage?.viewport().width || 390, !isWeChat && prefs.sound);
+const effects = jadeFeedback(sound);
+
+function save() {
+  if (!showcase) storage.set('jade-table-v3', prefs);
+}
+
+async function readConfig(variant) {
+  if (!/^[abcd]$/.test(variant)) throw Error('未知配置变体');
+  if (!configs.has(variant)) {
+    const response = await fetch('./data/' + variant + '.json');
+    if (!response.ok) throw Error('关卡配置加载失败');
+    const data = await response.json();
+    data.mainLevelThemeSkins.unshift({ id: 'enamel', kind: 'tile', displayName: '珐琅' });
+    configs.set(variant, data);
+  }
+  return configs.get(variant);
+}
+
+function updateRackResonance(boardTileId) {
+  if (!game || !stage) return;
+  if (boardTileId == null) {
+    stage.setRackResonance(null);
+    return;
+  }
+  const state = game.session.getState();
+  const target = state.remainingTiles.find(t => t.id === boardTileId);
+  if (!target) {
+    stage.setRackResonance(null);
+    return;
+  }
+  const matches = state.stashTiles.filter(s => s.tileType === target.tileType).map(s => s.id);
+  stage.setRackResonance(matches);
+  if (matches.length) {
+    const pt = stage.screen(boardTileId);
+    if (pt) stage.vfx.cornerGlint(pt.x, pt.y, pt.width, stage.viewport());
+  }
+}
+
+function start() {
+  effects.clear();
+  sound.clear();
+  sound.setEnabled(prefs.sound);
+  setHapticsEnabled(prefs.haptics !== false);
+  stage.ui.closeModal();
+  stage.ui.resetFeedback();
+  if (lease) { lease.release(); lease = null; }
+
+  game = createGame(config, prefs.number, { marker: prefs.marker, skin: prefs.skin });
+  stage.frame(game.tiles);
+  stage.setTheme(prefs.background);
+  marks = [];
+  markedSlots = [];
+  bad = null;
+
+  stage.ui.showIntro(prefs.number === 1 ? '轻点两张相同的牌' : prefs.number === 2 ? '从两边找出相同的牌' : '');
+  stage.ui.showToast('');
+  refresh();
+  save();
+}
+
+function refresh() {
+  if (!game || !stage) return;
+  const state = game.session.getState();
+  // Always gracefully recess blocked tiles so multi-layer stacks read crisply on mobile screens
+  stage.sync(game, state, marks, bad, true);
+
+  const rackTiles = [];
+  let litMask = 0;
+  for (const [index, tile] of state.stashTiles.entries()) {
+    if (markedSlots.includes(tile.id)) litMask |= 1 << index;
+    const anchor = () => stage.ui.slotRect(index);
+    stage.retarget(tile.id, anchor());
+    rackTiles.push({ id: tile.id, frame: art(game.faceName(tile)), anchor });
+  }
+  stage.setRack(rackTiles, litMask);
+  stage.vfx.setDanger(state.status === 'playing' && state.stashTiles.length >= rules.stashCapacity - 1);
+  if (state.comboCount < 2) stage.vfx.resetFever();
+
+  stage.ui.syncGame({
+    level: prefs.number,
+    totalTiles: game.tiles.length,
+    remainingTiles: state.remainingTiles.length,
+    score: state.score,
+    stashCount: state.stashTiles.length,
+    undoEnabled: state.stashTiles.length > 0 && state.status === 'playing',
+    soundOn: prefs.sound,
+    hapticsOn: isHapticsEnabled(),
+  });
+}
+
+function act(id) {
+  const before = game.session.getState();
+  if (stage.ui.getModal() || before.status !== 'playing') return;
+  const move = game.session.clickTile(id);
+  marks = [];
+  markedSlots = [];
+  bad = null;
+  stage.setRackResonance(null);
+
+  if (!move.accepted) {
+    bad = id;
+    sound.playBlocked(stage.screen(id)?.x);
+    haptic('light');
+    stage.ui.showToast('先移走亮起阻挡它的牌', 1.4);
+    const current = game;
+    setTimeout(() => {
+      if (game === current && bad === id) {
+        bad = null;
+        refresh();
+      }
+    }, 520);
+  } else {
+    if (prefs.number <= 2) stage.ui.dismissIntro();
+    stage.ui.showToast('');
+  }
+
+  const delay = effects.present(game, before, move, stage, art);
+  refresh();
+  if (move.state.status !== 'playing') {
+    const current = game;
+    // Finish on the presentation clock so the last pair also lands on slow GPUs.
+    stage.clock.after(delay / 1000, () => { if (game === current) ending(); }, true);
+  }
+}
+
+function ending() {
+  const state = game.session.getState();
+  const won = state.status === 'won';
+  if (!won) {
+    sound.playBlocked();
+    haptic('heavy');
+    stage.ui.openLost();
+    stage.request();
+    return;
+  }
+
+  const recordKey = ['jade-result', prefs.variant, prefs.marker, prefs.number].join(':');
+  const previous = storage.get(recordKey, null);
+  const current = { score: state.score, maxComboCount: state.maxComboCount, elapsedMs: state.elapsedMs };
+  const isRecord = !previous || current.score > previous.score || current.elapsedMs < previous.elapsedMs;
+  const copy = load('vita-victory-prompt.ts').selectVitaVictoryPrompt(
+    { resultStats: current, previousResultStats: previous, thresholds: game.level.victoryThresholds },
+    { getAllByType: type => config.vitaVictoryPromptCopies.filter(row => row.type === type) }
+  );
+  if (!showcase) storage.set(recordKey, current);
+
+  if (game.level.victoryResultMode === 'skip') {
+    prefs.number = game.next();
+    start();
+    sound.playWinFanfare();
+    return;
+  }
+
+  sound.playWinFanfare();
+  const stars = state.maxComboCount >= 3 || state.elapsedMs <= Math.max(8000, game.tiles.length * 1450) ? 3 : 2;
+  stage.ui.openWin({
+    title: copy.titleText || '清盘大吉',
+    message: copy.messageText || '行云流水，一气呵成',
+    score: state.score,
+    maxCombo: state.maxComboCount,
+    elapsedMs: state.elapsedMs,
+    stars,
+    isRecord,
+  });
+  stage.request();
+}
+
+function openSettingsSheet() {
+  if (!game || game.session.getState().status !== 'playing') return;
+  lease = game.session.acquireElapsedTimerPause();
+  const skins = config.mainLevelThemeSkins.filter(row => row.kind === 'tile');
+  const backgrounds = config.mainLevelThemeSkins.filter(row => row.kind === 'background');
+  stage.ui.openSettings({
+    variant: prefs.variant,
+    number: prefs.number,
+    skin: prefs.skin,
+    background: prefs.background,
+    sound: prefs.sound,
+    haptics: prefs.haptics !== false,
+    skins,
+    backgrounds,
+  });
+  stage.request();
+}
+
+function closeSettingsSheet() {
+  stage.ui.closeModal();
+  if (lease) { lease.release(); lease = null; }
+  stage.setTheme(prefs.background);
+  stage.request();
+}
+
+async function handleAction(actionId, x) {
+  if (actionId === 'modal:noop') return;
+  sound.unlock();
+  sound.playUiTap(x);
+  haptic('light');
+
+  if (actionId === 'sound') {
+    prefs.sound = !prefs.sound;
+    sound.setEnabled(prefs.sound);
+    save();
+    refresh();
+    return;
+  }
+  if (actionId === 'settings') {
+    openSettingsSheet();
+    return;
+  }
+  if (actionId === 'hint') {
+    if (!game) return;
+    const all = game.hint();
+    const hint = all[pending++ % all.length];
+    marks = hint?.boardTileIds || [];
+    markedSlots = hint?.stashTileIds || [];
+    if (hint) {
+      sound.play('ring', { gain: .9, pitch: 1.12 });
+    } else {
+      stage.ui.showToast('暂无可行对子，可试试洗牌');
+    }
+    refresh();
+    return;
+  }
+  if (actionId === 'shuffle') {
+    if (!game) return;
+    const move = game.session.shuffleTiles();
+    marks = [];
+    markedSlots = [];
+    if (move.accepted) {
+      sound.play('shuffle');
+      haptic('medium');
+      stage.shuffle();
+    } else {
+      stage.ui.showToast('当前牌面无需洗牌');
+    }
+    refresh();
+    return;
+  }
+  if (actionId === 'undo') {
+    if (!game) return;
+    const before = game.session.getState().stashTiles;
+    const tile = before.at(-1);
+    const from = tile && (stage.flightPoint(tile.id) || stage.ui.slotRect(before.length - 1));
+    const move = game.session.undoLastStashTile();
+    marks = [];
+    markedSlots = [];
+    if (!move.accepted) stage.ui.showToast('槽里没有可撤回的牌');
+    refresh();
+    if (move.accepted) effects.undo(tile, from, stage.screen(tile.id, true), art(game.faceName(tile)), stage);
+    return;
+  }
+
+  // Modal actions
+  if (actionId === 'modal:next') {
+    prefs.number = game.next();
+    start();
+    return;
+  }
+  if (actionId === 'modal:replay') {
+    start();
+    return;
+  }
+  if (actionId === 'modal:revive') {
+    stage.ui.closeModal();
+    game.session.reviveFromLost();
+    stage.shuffle();
+    sound.play('shuffle');
+    stage.ui.showToast('玉槽已清空，继续寻对！', 1.6);
+    refresh();
+    return;
+  }
+
+  // Settings sheet actions
+  const draft = stage.ui.getSettingsDraft();
+  if (!draft) return;
+  if (actionId === 'set:cancel') {
+    closeSettingsSheet();
+    return;
+  }
+  if (actionId === 'set:apply') {
+    config = await readConfig(draft.variant);
+    Object.assign(prefs, {
+      variant: draft.variant,
+      number: Math.max(1, Math.min(9999, draft.number)),
+      skin: draft.skin,
+      background: draft.background,
+      sound: draft.sound,
+      haptics: draft.haptics,
+    });
+    start();
+    return;
+  }
+  if (actionId === 'set:lv5') {
+    stage.ui.updateSettingsDraft({ number: 5 });
+  } else if (actionId === 'set:lv-10') {
+    stage.ui.updateSettingsDraft({ number: Math.max(1, draft.number - 10) });
+  } else if (actionId === 'set:lv-1') {
+    stage.ui.updateSettingsDraft({ number: Math.max(1, draft.number - 1) });
+  } else if (actionId === 'set:lv+1') {
+    stage.ui.updateSettingsDraft({ number: Math.min(9999, draft.number + 1) });
+  } else if (actionId === 'set:lv+10') {
+    stage.ui.updateSettingsDraft({ number: Math.min(9999, draft.number + 10) });
+  } else if (actionId.startsWith('set:skin:')) {
+    stage.ui.updateSettingsDraft({ skin: actionId.slice(9) });
+  } else if (actionId.startsWith('set:bg:')) {
+    const bg = actionId.slice(7);
+    stage.ui.updateSettingsDraft({ background: bg });
+    stage.setTheme(bg); // Live WebGL background preview!
+  } else if (actionId.startsWith('set:var:')) {
+    const v = actionId.slice(8);
+    const nextCfg = await readConfig(v);
+    stage.ui.updateSettingsDraft({
+      variant: v,
+      skins: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'tile'),
+      backgrounds: nextCfg.mainLevelThemeSkins.filter(row => row.kind === 'background'),
+    });
+  } else if (actionId === 'set:sound') {
+    const nextSound = !draft.sound;
+    stage.ui.updateSettingsDraft({ sound: nextSound });
+    prefs.sound = nextSound;
+    sound.setEnabled(nextSound);
+  } else if (actionId === 'set:haptics') {
+    const nextH = !draft.haptics;
+    stage.ui.updateSettingsDraft({ haptics: nextH });
+    prefs.haptics = nextH;
+    setHapticsEnabled(nextH);
+  }
+  stage.request();
+}
+
+async function boot() {
+  const canvas = isWeChat ? GameGlobal.canvas : document.getElementById('game');
+  const font = !isWeChat && document.fonts
+    ? document.fonts.load('900 20px EnamelRounded').catch(() => {}) : Promise.resolve();
+  let table;
+  [config, art, table] = await Promise.all([
+    readConfig(prefs.variant), font.then(() => atlas()), loadImage('./data/enamel-table.png'), sound.ready,
+  ]);
+  art.table = table;
+  stage = board(
+    canvas,
+    art,
+    act,
+    id => {
+      const result = game.session.beginTileDrag(id);
+      if (result.accepted) {
+        sound.play('lift', { x: stage.screen(id)?.x });
+        haptic('light');
+        refresh();
+      } else {
+        sound.playBlocked(stage.screen(id)?.x);
+        stage.ui.showToast('先移开阻挡这张牌的邻牌', 1.3);
+      }
+      return result.accepted;
+    },
+    id => {
+      game.session.endTileDrag(id);
+      refresh();
+    },
+    {
+      onInteract() {
+        sound.unlock();
+      },
+      onUiPress(btn, x) {
+        sound.playTouch(x);
+      },
+      onAction(btn, x) {
+        void handleAction(btn, x);
+      },
+      onTouchFocus(id, x) {
+        updateRackResonance(id);
+        if (id != null) {
+          sound.playTouch(x);
+          haptic('light');
+        }
+      },
+      onHover(id, x) {
+        updateRackResonance(id);
+        if (id != null) sound.playTouch(x, true);
+      },
+      onDealLand(x) {
+        sound.playDealTick(x);
+      },
+      onStarStamp(idx) {
+        sound.playStarStamp(idx);
+        haptic(idx === 2 ? 'heavy' : 'medium');
+      },
+      onResize() {
+        refresh();
+      },
+      onKeyNav() {
+        refresh();
+      },
+    }
+  );
+  start();
+}
+
+boot().catch(error => {
+  console.error('叠玉牌室启动失败:', error);
+});

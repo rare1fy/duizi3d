@@ -1,0 +1,56 @@
+import '../data/rules.js';
+import {load} from './modules.js';
+export const rules=load('types9.ts').MAIN_LEVEL_SESSION_RULES;
+export const layout=load('layout-config.ts').VITA_LAYOUT_CONFIG;
+export const view=load('layout-view-config.ts').VITA_LAYOUT_VIEW_CONFIG;
+const special=load('special-tiles.ts'),covered=load('covered-tiles.ts'),face=load('tile-face-resource-config.ts');
+// Preserve the actual pair identities while assigning the new skin. Give
+// the introductory boards a consistent, recognizable deal. Later levels
+// draw without replacement, so two unrelated tiles can never look alike.
+function enamelFaces(ids, level, random) {
+  const arrangements = {
+    1: {1:32},
+    2: {1:10,2:39},
+    5: {28:33, 32:26, 19:10, 39:39, 4:19, 29:32, 13:35, 36:22,
+        18:4, 14:25, 16:13, 40:12, 37:11, 15:14, 10:8, 17:21, 7:6,
+        2:38, 38:20, 30:36, 26:27, 20:15, 22:24, 33:3, 1:29, 3:31, 5:23, 6:16, 9:41, 11:34, 23:2, 24:17},
+  };
+  const fixed = arrangements[level.levelNumber] ?? {};
+  const available = Array.from({length:42}, (_,i) => i+1).filter(n => !ids.some(id => fixed[id] === n));
+  const result = new Map();
+  for (const id of ids) {
+    const faceId = fixed[id] ?? available.splice(Math.floor(random()*available.length),1)[0];
+    if (!faceId) throw Error('缺少珐琅牌面：' + id);
+    result.set(id, 'vita-tile-face-enamel-' + faceId);
+  }
+  return result;
+}
+
+export function createGame(config,number,{marker='',skin='basic',random=Math.random}={}){
+  const guides=config.launchGuideLevels.filter(row=>row.marker===marker);
+  const catalog=load('main-level-config.ts').createMainLevelsTableExtension({rows:config.mainLevels,count:config.mainLevels.length,get:key=>config.mainLevels.find(row=>row.levelNumber===key)}).createCatalog(config.applicationSettings.mainLevel.progression.cycleSourceStartLevelNumber,{merged:guides.find(row=>row.replace==='merged'),separate:new Map(guides.map(row=>[Number(row.replace.slice(6)),row]))});
+  const level=catalog.getLevelConfig(number);
+  const open=id=>{const gate=config.functionUnlocks.find(row=>row.id===id);return gate?.unlockAfterCompletedLevelNumber!=null && number>gate.unlockAfterCompletedLevelNumber;};
+  const count=range=>range.minPairCount+Math.floor(random()*(range.maxPairCount-range.minPairCount+1));
+  const settings=config.applicationSettings.mainLevel;
+  const flowers=load('flower-tile-resource-config.ts').createRandomVitaFlowerTileResourceProfile(open('flowerTile')?count(settings.flowerTile):0,random);
+  const injected=special.injectVitaSpecialTiles(level.tiles,{targetFlowerPairCount:flowers?.pairs.length || 0,collectibles:open('jigsaw')?[{id:'jigsaw-piece',pairCount:count(settings.jigsawTile)}]:[],random});
+  if(!injected.ok)throw Error(JSON.stringify(injected.error));
+  const placement=covered.createCoveredTileProgressPlacementIdSet(injected.tiles,layout,level.coveredTileProgressStart,level.coveredTileProgressEnd);
+  const tiles=covered.distributeCoveredTiles(injected.tiles,{coveredTileRate:level.coveredTileRate,random,isEligible:tile=>!special.isVitaSpecialTile(tile),placementTileIds:placement});
+  const created=load('session.ts').VitaSession.create({tiles,layoutConfig:layout,rules,coveredTilePlacementIds:placement,flowerTileRandom:random});
+  if(!created.ok)throw Error(JSON.stringify(created.errors));
+  const normal=tiles.filter(tile=>!special.isVitaSpecialTile(tile));
+  const series={addressPrefix:'vita-tile-face-'+skin+'-',resourceCount:face.VITA_TILE_FACE_RESOURCE_COUNT};
+  const addresses=skin==='enamel'?null:load('vita-tile-face-presentation-plan.ts').createVitaTileFaceSpriteFrameAddressMap({tiles:normal,random,fixedFaceSpriteFrameAddressesByTileType:new Map(level.fixedTileFaces.map(item=>[item.tileType,item.source==='skin'?face.createVitaTileFaceSpriteFrameAddress(series,item.resourceId):face.createVitaExtraTileFaceSpriteFrameAddress(item.resourceId)])),mostFrequentFaceSpriteFrameAddresses:face.createVitaExtraTileFaceSpriteFrameAddresses(level.mostFrequentExtraTileFaceIds),leastFrequentFaceSpriteFrameAddresses:face.createVitaExtraTileFaceSpriteFrameAddresses(level.leastFrequentExtraTileFaceIds),fallbackFaceSpriteFrameAddresses:face.createVitaTileFaceSeriesSpriteFrameAddresses(series)});
+  const identities=[...new Set(normal.map(tile=>tile.tileType))].sort((left,right)=>left-right);
+  const faces=skin==='enamel'?enamelFaces(identities,level,random):new Map(identities.map((id,index)=>[id,addresses[index]]));
+  const flowerIds=[...new Set(tiles.filter(tile=>tile.flowerPairId!=null).map(tile=>tile.flowerPairId))].sort((left,right)=>left-right);
+  return {level,tiles,session:created.session,next:()=>catalog.getNextLevelNumber(number),faceName(tile,hidden=false){
+    if(hidden)return 'vita-tile-back-'+skin+'-1';
+    if(tile.collectible)return 'vita-jigsaw-tile';
+    const address=tile.flowerPairId!=null?flowers.pairs[flowerIds.indexOf(tile.flowerPairId)][tile.flowerSide+'FaceSpriteFrameAddress']:faces.get(tile.tileType);
+    if(!address)throw Error('牌面映射缺失：'+tile.tileType);
+    return address.replace('/spriteFrame','');
+  },hint(){return load('hint.ts').findVitaHintCandidates({state:created.session.getState(),layoutConfig:layout,stashCapacity:rules.stashCapacity});}};
+}

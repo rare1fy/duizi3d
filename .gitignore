@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+dist/
+out/
+coverage/
+
+# Local settings, credentials, and logs
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.vscode/*
+!.vscode/launch.json
+
+# Historical mockups and local screenshots
+/concepts/
+/jade-opening.png
+/jade-side.png
+/preview-desktop.png
+/preview-mobile.png

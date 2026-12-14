@@ -1,0 +1,453 @@
+import { createDialogs } from './enamel-dialogs.js';
+import { tableLayout } from './enamel-table.js';
+import * as THREE from 'three';
+import { createOffscreenCanvas } from './platform.js';
+import { clamp, damp } from './jade-clock.js';
+
+function roundRect(g, x, y, w, h, r) {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
+  g.beginPath();
+  g.moveTo(x + rad, y);
+  g.arcTo(x + w, y, x + w, y + h, rad);
+  g.arcTo(x + w, y + h, x, y + h, rad);
+  g.arcTo(x, y + h, x, y, rad);
+  g.arcTo(x, y, x + w, y, rad);
+  g.closePath();
+}
+
+
+function raised(g, text, x, y, size, width, depth = .065) {
+  g.save();
+  const type = 'px EnamelRounded,"PingFang SC","Microsoft YaHei",sans-serif';
+  g.textBaseline = 'alphabetic';
+  g.textAlign = 'left';
+  g.font = '900 ' + size + type;
+  let ink = g.measureText(text);
+  if (ink.width > width) {
+    size *= width / ink.width;
+    g.font = '900 ' + size + type;
+    ink = g.measureText(text);
+  }
+  const d = depth * size;
+  const left = ink.actualBoundingBoxLeft || 0;
+  x -= ((ink.actualBoundingBoxRight || ink.width) - left) * .5;
+  y += ((ink.actualBoundingBoxAscent ?? size * .8) - (ink.actualBoundingBoxDescent ?? size * .15) - d) * .5;
+  const pixelScale = g.getTransform?.().a || 1;
+  g.shadowBlur = size * pixelScale * .13;
+  g.shadowColor = '#170d02df';
+  g.shadowOffsetY = d * 1.15 * pixelScale;
+  g.fillStyle = '#53200a';
+  g.fillText(text,x,y+d);
+  g.shadowColor = 'transparent';
+  if (depth > .07) {
+    g.fillStyle = '#ce780f';
+    g.fillText(text,x,y+d*.63);
+  }
+  const glaze = g.createLinearGradient(0,y-size*.42,0,y+size*.46);
+  glaze.addColorStop(0,'#fffef4');
+  glaze.addColorStop(.47,'#fff7dc');
+  glaze.addColorStop(1,depth > .07 ? '#ffdda1' : '#ffe9b9');
+  g.fillStyle = glaze;
+  g.fillText(text,x,y);
+  g.restore();
+}
+
+function paintControls(g, layout, state, hits, art) {
+  const {sx,toolButtons,levelPlaque,scorePlaque,progress,soundBtn} = layout;
+  function anchor(r) {
+    g.save();
+    g.translate(r.x,r.y);
+    g.scale(r.scale,r.scale);
+    g.translate(-r.ax,-r.ay);
+  }
+  anchor(levelPlaque);
+  raised(g,'第' + state.level + '关',426,60,45,173,.085);
+  g.restore();
+  anchor(scorePlaque);
+  if (state.scorePop) {
+    g.save();
+    roundRect(g,31,49,223,66,33);
+    g.clip();
+    const gleam = g.createRadialGradient(185,80,3,185,80,95);
+    gleam.addColorStop(0,'#fff2a87f'); gleam.addColorStop(1,'#ff992000');
+    g.fillStyle = gleam;
+    g.globalAlpha = state.scorePop;
+    g.fill();
+    g.restore();
+  }
+  const points = String(Math.round(state.displayScore));
+  const scoreWidth = Math.min(107, 24 * points.length);
+  raised(g,'脑力',142-(scoreWidth+17)/2,80,31,66);
+  raised(g,points,142+(64+17)/2,80,38*(1+state.scorePop*.12),scoreWidth+3);
+  g.restore();
+  anchor(progress);
+  raised(g,state.remainingTiles + '/' + state.totalTiles,426,131,32,215);
+  const fraction = clamp(state.remainingTiles / Math.max(1,state.totalTiles), 0, 1);
+  if (fraction > 0) {
+    const w = Math.max(15,fraction * 393);
+    const fill = g.createLinearGradient(0,157,0,178);
+    fill.addColorStop(0,'#f4ffbc'); fill.addColorStop(.18,'#b9f35d');
+    fill.addColorStop(.45,'#84cf20'); fill.addColorStop(.86,'#63af0c');
+    fill.addColorStop(1,'#3e7b04');
+    roundRect(g,230,158,w,20,11);
+    g.fillStyle = fill;
+    g.fill();
+    g.strokeStyle = '#ddff86cc';
+    g.lineWidth = 1.25;
+    g.stroke();
+    if (state.progressFlash) {
+      g.fillStyle = 'rgba(255,248,181,'+state.progressFlash*.54+')';
+      g.fill();
+    }
+  }
+  g.restore();
+  anchor(soundBtn);
+  if (!state.soundOn) {
+    g.lineCap='round';
+    g.beginPath(); g.moveTo(653,103); g.lineTo(703,52);
+    g.lineWidth=13; g.strokeStyle='#332b1b'; g.stroke();
+    g.lineWidth=8; g.strokeStyle='#ff5035'; g.stroke();
+  }
+  g.restore();
+
+  for (const [id,b] of Object.entries({sound:layout.soundBtn, settings:layout.settingsBtn, ...toolButtons})) {
+    const tool = !!b.label;
+    const sy = b.scale;
+    const cx = b.x+b.w*.5;
+    const pressed = state.pressedId===id;
+    if (tool) {
+      // Move just the ivory cap. Its gold shoe stays fixed on the felt.
+      const rebound = state.released?.id === id ? state.released.t / .24 : 1;
+      const press = pressed ? 1 : Math.exp(-4.2 * rebound) * Math.cos(rebound * 10.9) * (1 - rebound);
+      if (press && art) {
+        const x = b.ax;
+        const w = b.w * (1 - .022 * press);
+        const offset = 10 * sy * press;
+        g.save();
+        roundRect(g,b.x,b.y,b.w,b.h-sy*13,b.w*.23);
+        g.fillStyle = '#90500f';
+        g.fill();
+        roundRect(g,cx-w*.5,b.y+offset,w,b.h-sy*13,b.w*.23);
+        g.clip();
+        g.drawImage(art,x,1619,179,143,cx-w*.5,b.y+offset,w,b.h-sy*13);
+        g.restore();
+      }
+      raised(g,b.label,cx,b.y+b.h+sy*(32+press*3),38*sy,b.w*.86);
+    }
+    if (!state.modal) {
+      const extraX = id === 'sound' || id === 'settings' ? 3 : 7;
+      hits.push({id,x:b.x-extraX,y:b.y-4,w:b.w+extraX*2,h:b.h+8+(tool?sy*57:0)});
+    }
+    if (pressed || (id==='undo' && !state.undoEnabled) || (state.stashCount===3 && id==='hint')) {
+      g.save();
+      roundRect(g,b.x,b.y,b.w,b.h,b.w*(tool ? .225 : .5));
+      g.fillStyle = pressed ? 'rgba(71,32,2,.15)' : id==='undo' ? '#09291e29' : '#ffba3316';
+      g.fill();
+      if (pressed || id==='hint') {
+        g.strokeStyle='#fff1a1'; g.lineWidth=2; g.shadowColor='#ffb82e'; g.shadowBlur=13; g.stroke();
+      }
+      g.restore();
+    }
+  }
+  if (state.stashCount===3 && !state.modal) {
+    const r = layout.slots[3];
+    g.save();
+    roundRect(g,r.left,r.top,r.boxW,r.boxH,20*sx);
+    g.shadowColor='#ff7a28'; g.shadowBlur=14; g.strokeStyle='#ff793e'; g.lineWidth=3; g.stroke();
+    g.restore();
+  }
+}
+
+function makeHudTex(canvas) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+export function createJadeUI(overlayScene, art) {
+  let frontCv = createOffscreenCanvas(512, 512);
+  let frontTex = makeHudTex(frontCv);
+  const quadGeo = new THREE.PlaneGeometry(1, 1);
+  const frontMat = new THREE.MeshBasicMaterial({ map: frontTex, transparent: true, depthTest: false, depthWrite: false });
+  const frontMesh = new THREE.Mesh(quadGeo, frontMat);
+  frontMesh.renderOrder = 27;
+  frontMesh.frustumCulled = false;
+  overlayScene.add(frontMesh);
+
+  let vp = { width: 390, height: 844, dpr: 2, safeTop: 12, safeBottom: 10, capsule: null };
+  let layout = {};
+  let frontDirty = true;
+
+  const state = {
+    level: 1,
+    totalTiles: 2,
+    remainingTiles: 2,
+    targetScore: 0,
+    displayScore: 0,
+    scorePop: 0,
+    progressFlash: 0,
+    stashCount: 0,
+    undoEnabled: false,
+    soundOn: true,
+    hapticsOn: true,
+    intro: null,
+    toast: null,
+    modal: null,
+    modalAnim: 0,
+    winData: null,
+    settingsDraft: null,
+    pressedId: null,
+  };
+
+  let hitZones = [];
+  let scoreDue = null;
+
+  function computeLayout(nextVp) {
+    vp = nextVp;
+    const { width:W, height:H } = vp;
+    layout = tableLayout(vp);
+
+    // WebGL2 texStorage2D resize-safe: recreate CanvasTexture when dimensions change!
+    const cw = Math.max(1, Math.round(W * vp.dpr));
+    const ch = Math.max(1, Math.round(H * vp.dpr));
+    if (frontCv.width !== cw || frontCv.height !== ch) {
+      frontCv = createOffscreenCanvas(cw, ch);
+      const oldTex = frontTex;
+      frontTex = makeHudTex(frontCv);
+      frontMat.map = frontTex;
+      frontMat.needsUpdate = true;
+      oldTex.dispose();
+    }
+    frontMesh.position.set(W * 0.5, H * 0.5, 160);
+    frontMesh.scale.set(W, H, 1);
+    frontDirty = true;
+  }
+
+  function drawToast(g,x,y,w,h) {
+    roundRect(g,x,y,w,h,h/2);
+    const gr = g.createLinearGradient(x,y,x,y+h);
+    gr.addColorStop(0,'#246d58');
+    gr.addColorStop(1,'#02332d');
+    g.fillStyle=gr;
+    g.fill();
+    g.lineWidth=1.5;
+    g.strokeStyle='#eac275';
+    g.stroke();
+  }
+
+  function paintFront() {
+    frontDirty = false;
+    hitZones = [];
+    const g = frontCv.getContext('2d');
+    const dpr = vp.dpr;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, layout.W, layout.H);
+
+    paintControls(g,layout,state,hitZones,art);
+    if (state.intro && !state.modal) {
+      const k = clamp(state.intro.t / state.intro.dur, 0, 1);
+      g.save();
+      g.globalAlpha = Math.min(1,k * 8,(1-k) * 4);
+      const field = layout.field;
+      raised(g,state.intro.sub,layout.W*.5,field.top+field.height*.14,Math.min(18,field.width*.047),field.width*.92);
+      g.restore();
+    }
+
+    if (state.toast && !state.modal) {
+      const k = clamp(state.toast.t / state.toast.dur, 0, 1);
+      const alpha = k < 0.12 ? k / 0.12 : k > 0.78 ? (1 - k) / 0.22 : 1;
+      g.save();
+      g.globalAlpha = alpha;
+      g.font = '700 13px EnamelRounded, "PingFang SC", "Microsoft YaHei", sans-serif';
+      const tw = Math.min(layout.W - 44, g.measureText(state.toast.text).width + 32);
+      const th = 32;
+      const tx = (layout.W - tw) * 0.5;
+      const ty = layout.toolsY - th - 10;
+      drawToast(g, tx, ty, tw, th);
+      g.fillStyle = '#fff1cf';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(state.toast.text, layout.W * 0.5, ty + th * 0.5,tw-18);
+      g.restore();
+    }
+
+    if (state.modal) {
+      const {paintWinModal,paintLostModal,paintSettingsModal} = createDialogs(state,layout,hitZones);
+      const dimAlpha = clamp(state.modalAnim, 0, 1) * 0.74;
+      g.fillStyle = `rgba(6, 20, 14, ${dimAlpha})`;
+      g.fillRect(0, 0, layout.W, layout.H);
+
+      if (state.modal === 'win' && state.winData) paintWinModal(g);
+      else if (state.modal === 'lost') paintLostModal(g);
+      else if (state.modal === 'settings' && state.settingsDraft) paintSettingsModal(g);
+    }
+
+    frontTex.needsUpdate = true;
+  }
+
+  function update(rdt, onStarStamp, reduced) {
+    let active = false;
+    if (state.released) {
+      state.released.t += rdt;
+      if (reduced || state.released.t >= .24) state.released = null;
+      frontDirty = true;
+      active = true;
+    }
+    if (Math.abs(state.displayScore - state.targetScore) > 0.4) {
+      state.displayScore = reduced ? state.targetScore : damp(state.displayScore, state.targetScore, 15, rdt);
+      if (Math.abs(state.displayScore - state.targetScore) <= 0.6) state.displayScore = state.targetScore;
+      frontDirty = true;
+      active = true;
+    }
+    if (state.scorePop > 0.005) {
+      state.scorePop = Math.max(0, state.scorePop - rdt * 4.2);
+      frontDirty = true;
+      active = true;
+    }
+    if (state.progressFlash > 0.005) {
+      state.progressFlash = Math.max(0, state.progressFlash - rdt * 3.5);
+      frontDirty = true;
+      active = true;
+    }
+
+    if (state.intro) {
+      state.intro.t += rdt;
+      if (state.intro.t >= state.intro.dur) state.intro = null;
+      frontDirty = true;
+      active = true;
+    }
+
+    if (state.toast) {
+      state.toast.t += rdt;
+      if (state.toast.t >= state.toast.dur) state.toast = null;
+      frontDirty = true;
+      active = true;
+    }
+
+    if (state.modal) {
+      if (state.modalAnim < 1) {
+        state.modalAnim = Math.min(1, state.modalAnim + rdt * 3.8);
+        frontDirty = true;
+        active = true;
+      }
+      if (state.modal === 'win' && state.winData) {
+        const d = state.winData;
+        d.elapsed += rdt;
+        if (Math.abs(d.rollScore - d.score) > 0.5) {
+          d.rollScore = damp(d.rollScore, d.score, 6.5, rdt);
+          if (Math.abs(d.rollScore - d.score) <= 1) d.rollScore = d.score;
+          frontDirty = true;
+          active = true;
+        }
+        const starTimes = [0.22, 0.48, 0.74];
+        const starCoords = createDialogs(state,layout,hitZones).starCoords();
+        for (let i = 0; i < d.stars; i++) {
+          if (d.elapsed >= starTimes[i]) {
+            if (d.stampedStars <= i) {
+              d.stampedStars = i + 1;
+              onStarStamp?.(starCoords[i][0], starCoords[i][1], i);
+            }
+            if (d.starAnims[i] < 1) {
+              d.starAnims[i] = Math.min(1, d.starAnims[i] + rdt * 4.2);
+              frontDirty = true;
+              active = true;
+            }
+          } else {
+            active = true;
+          }
+        }
+      }
+    }
+
+    if (frontDirty) paintFront();
+    return active;
+  }
+
+  function hitTest(x, y) {
+    for (let i = hitZones.length - 1; i >= 0; i--) {
+      const z = hitZones[i];
+      if (x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h) return z.id;
+    }
+    return null;
+  }
+
+  function setPressed(id) {
+    if (state.pressedId !== id) {
+      state.released = !id && layout.toolButtons?.[state.pressedId] ? { id: state.pressedId, t: 0 } : null;
+      state.pressedId = id;
+      frontDirty = true;
+    }
+  }
+
+  function syncGame({ level, totalTiles, remainingTiles, score, stashCount, undoEnabled, soundOn, hapticsOn }) {
+    if (level != null && state.level !== level) { state.level = level; frontDirty = true; }
+    if (totalTiles != null && state.totalTiles !== totalTiles) { state.totalTiles = totalTiles; frontDirty = true; }
+    if (remainingTiles != null && state.remainingTiles !== remainingTiles) { state.remainingTiles = remainingTiles; frontDirty = true; }
+    if (score != null && score !== scoreDue && state.targetScore !== score) {
+      state.targetScore = score;
+      if (score === 0) state.displayScore = 0;
+      frontDirty = true;
+    }
+    if (stashCount !== state.stashCount) { state.stashCount = stashCount; frontDirty = true; }
+    if (undoEnabled != null && state.undoEnabled !== undoEnabled) { state.undoEnabled = undoEnabled; frontDirty = true; }
+    if (soundOn != null && state.soundOn !== soundOn) { state.soundOn = soundOn; frontDirty = true; }
+    if (hapticsOn != null && state.hapticsOn !== hapticsOn) { state.hapticsOn = hapticsOn; frontDirty = true; }
+  }
+
+  // Show the earned points on contact even if another pair is already
+  // airborne. The final mote landing gives the digits their second accent.
+  function holdScore(score) { scoreDue = score; }
+  function creditScore(score) {
+    if (scoreDue === score) scoreDue = null;
+    state.targetScore = Math.max(score, state.targetScore);
+    state.progressFlash = 1;
+    state.scorePop = .45;
+    frontDirty = true;
+  }
+  function pulseScore() { state.scorePop = 1; frontDirty = true; }
+  function showIntro(sub) { state.intro = sub ? { sub, t: 0, dur: 2.4 } : null; frontDirty = true; }
+  function showToast(text, dur = 1.8) { state.toast = text ? { text, t: 0, dur } : null; frontDirty = true; }
+  function openWin(data) { state.modal = 'win'; state.modalAnim = 0; state.winData = { ...data, rollScore: 0, elapsed: 0, stampedStars: 0, starAnims: [0, 0, 0] }; frontDirty = true; }
+  function openLost() { state.modal = 'lost'; state.modalAnim = 0; frontDirty = true; }
+  function openSettings(draft) { state.modal = 'settings'; state.modalAnim = 0; state.settingsDraft = { ...draft }; frontDirty = true; }
+  function updateSettingsDraft(patch) { if (!state.settingsDraft) return; Object.assign(state.settingsDraft, patch); frontDirty = true; }
+  function closeModal() { state.modal = null; state.winData = null; state.settingsDraft = null; frontDirty = true; }
+
+  return {
+    computeLayout,
+    update,
+    hitTest,
+    setPressed,
+    syncGame,
+    holdScore,
+    creditScore,
+    pulseScore,
+    showIntro,
+    dismissIntro() {
+      if (state.intro) state.intro.t = Math.max(state.intro.t, state.intro.dur * .94);
+    },
+    resetFeedback() {
+      scoreDue = null;
+      state.targetScore = state.displayScore = state.progressFlash = state.scorePop = 0;
+      state.pressedId = state.released = null;
+      frontDirty = true;
+    },
+    showToast,
+    openWin,
+    openLost,
+    openSettings,
+    updateSettingsDraft,
+    closeModal,
+    getLayout: () => layout,
+    getModal: () => state.modal,
+    getSettingsDraft: () => state.settingsDraft,
+    slotRect: i => layout.slots?.[i] || null,
+    allSlots: () => layout.slots || [],
+    scoreTarget: () => layout.scorePlaque
+      ? { x: layout.scorePlaque.x + layout.scorePlaque.w * .68, y: layout.scorePlaque.y + layout.scorePlaque.h * 0.5 }
+      : { x: 160, y: 36 },
+  };
+}

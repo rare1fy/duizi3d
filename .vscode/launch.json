@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [{
+    "name": "打开 3D 牌桌",
+    "type": "node",
+    "request": "launch",
+    "program": "${workspaceFolder}/serve.mjs",
+    "args": ["--open"],
+    "env": {"PORT": "0"},
+    "console": "integratedTerminal",
+    "skipFiles": ["<node_internals>/**"]
+  }]
+}

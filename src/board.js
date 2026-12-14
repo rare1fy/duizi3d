@@ -1,0 +1,785 @@
+import * as THREE from 'three';
+import { tileSize, tilePosition, corners, fitCamera, frontCamera, contactShadows, jadeBatch } from './jade-model.js';
+import { tileFlights } from './jade-flight.js';
+import { createClock, clamp, ease, damp } from './jade-clock.js';
+import { createBoardVfx } from './jade-vfx.js';
+import { tableSurface } from './enamel-table.js';
+import { getViewportMetrics, prefersReducedMotion, bindCanvasInput, onAppVisibility } from './platform.js';
+export { atlas } from './jade-atlas.js';
+
+export function board(canvas, art, onPick, dragStart, dragEnd, hooks = {}) {
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: false, antialias: true, powerPreference: 'high-performance' });
+  renderer.autoClear = false;
+
+  art.texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+
+  const scene = new THREE.Scene();
+  const table = tableSurface(scene, art.table, request);
+  const camera = new THREE.PerspectiveCamera(frontCamera.fov, 1, 0.09, 100);
+  const boardVfx = createBoardVfx(scene);
+  const flights = tileFlights(art);
+  const ui = flights.ui;
+  const clock = createClock();
+
+  const target = new THREE.Vector3();
+  const baseCamPos = new THREE.Vector3();
+  const baseCamQuat = new THREE.Quaternion();
+  let baseFov = frontCamera.fov, baseProj8 = 0, baseProj9 = 0, boardSpan = 6;
+  let vp = getViewportMetrics(canvas);
+
+  const ray = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  const scratch = new THREE.Vector3();
+  const unprojPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+  let batch, shadows, fitPoints = [], nodes = new Map(), ids = [], legal = [], legalSet = new Set(), prevLegal = new Set();
+  let keyboard = null, gesture = null, uiGesture = null, hoveredId = null, hoverTiltX = 0, hoverTiltZ = 0;
+  let resonantBoardIds = new Set(), blockerIds = new Map();
+  let queued = false, resting = true, isVisible = true, lastNow = performance.now();
+  let shuffleStart = -10, shakeBad = { id: null, time: -10 };
+  const ripples = [];
+
+  function isReduced() {
+    return prefersReducedMotion();
+  }
+
+  function request() {
+    if (!queued && isVisible) {
+      // Idle wall time must not consume the first 50 ms of a new gesture.
+      if (resting) lastNow = performance.now();
+      resting = false;
+      queued = true;
+      requestAnimationFrame(draw);
+    }
+  }
+
+  function applyCameraPose() {
+    if (!fitPoints.length) return;
+    const fx = clock.fx;
+    const fov = baseFov * (1 - fx.zoomPunch * 0.72);
+    if (Math.abs(camera.fov - fov) > 0.001) {
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
+    camera.position.copy(baseCamPos);
+    camera.quaternion.copy(baseCamQuat);
+    camera.projectionMatrix.elements[8] = baseProj8;
+    camera.projectionMatrix.elements[9] = baseProj9;
+
+    if (!isReduced() && fx.trauma > 0.002) {
+      const tr2 = fx.trauma * fx.trauma;
+      const amp = boardSpan * 0.022 * tr2;
+      const t = fx.rtime * 46;
+      const ox = (Math.sin(t * 1.13) + Math.cos(t * 2.37) * 0.5) * amp;
+      const oy = (Math.cos(t * 1.41) + Math.sin(t * 2.83) * 0.5) * amp * 0.85;
+      const roll = Math.sin(t * 1.77) * 0.014 * tr2;
+      camera.position.x += ox;
+      camera.position.y += oy;
+      camera.rotateZ(roll);
+    }
+    camera.updateMatrixWorld();
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+  }
+
+  function writeInstances(dt, rdt) {
+    ids = [];
+    let animate = false;
+    const gTime = clock.fx.time;
+    const rTime = clock.fx.rtime;
+
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      ripples[i].t += dt;
+      if (ripples[i].t > .315) ripples.splice(i, 1);
+      else animate = true;
+    }
+
+    for (const [bid, startT] of blockerIds) {
+      if (rTime - startT > 0.52) blockerIds.delete(bid);
+      else animate = true;
+    }
+
+    const reduced = isReduced();
+    for (const [id, node] of nodes) {
+      const { object, base } = node;
+      let activeFrame = node.frame;
+      let style = node.emphasis;
+      object.rotation.set(0, 0, 0);
+      object.scale.setScalar(1);
+      object.position.copy(base);
+
+      if (!reduced) {
+        // Deal from the far edge in rows. Fan out while rising, then let
+        // the near edge touch first and settle the opposite bevel.
+        const dealElapsed = gTime - node.enter;
+        const dropDur = .255;
+        if (dealElapsed < dropDur + .16) {
+          const wing = clamp((base.x - target.x) * 2 / boardSpan, -1, 1);
+          if (dealElapsed <= .004) {
+            animate = true;
+            continue;
+          } else if (dealElapsed < dropDur) {
+            const k = dealElapsed / dropDur;
+            const fall = 1 - k * k;
+            const fan = Math.sin(k * Math.PI);
+            object.scale.setScalar(.015 + .985 * ease.outCubic(Math.min(1, k / .43)));
+            object.position.y += fall * (.79 + .11 * fan);
+            object.position.x += wing * fall * .35;
+            object.position.z += fall * .08;
+            object.rotation.x -= .19 * fall;
+            object.rotation.y -= wing * fall * .17;
+            object.rotation.z += wing * .11 * fan;
+          } else {
+            const t = (dealElapsed - dropDur) / .16;
+            const spring = Math.sin(2.15 * t * Math.PI) * Math.exp(-3.6 * t);
+            object.position.y += Math.max(0, -spring) * .25;
+            object.rotation.x += spring * .068;
+            object.scale.set(1 + .047 * spring, 1 - .107 * spring, 1 + .044 * spring);
+            if (!node.dealLanded) {
+              node.dealLanded = true;
+              hooks.onDealLand?.(vp.width * .5 + wing * ui.getLayout().field.width * .5);
+            }
+          }
+          animate = true;
+        }
+
+        // Sweep a single rolling wave down the stack. Preserve the old
+        // face until it is edge-on so the shuffle never swaps a visible pip.
+        const shufT = (gTime - shuffleStart - node.shufDelay) / .49;
+        if (shufT < 1) {
+          const t = Math.max(0, shufT);
+          const k = t * t * (3 - 2 * t);
+          const arc = Math.sin(Math.PI * k);
+          const side = base.x < target.x ? -1 : 1;
+          if (k < .5 && node.preShuffle) activeFrame = node.preShuffle;
+          // Clear the adjacent bevel during rotation, including the
+          // extra width of the exposed jade backing at half-turn.
+          const scale = 1 - arc * .278;
+          object.scale.setScalar(scale);
+          object.position.x -= (base.x - target.x) * arc * .018;
+          object.position.z -= (base.z - target.z) * arc * .024;
+          object.position.y += arc * .87;
+          object.rotation.y = side * .045 * arc;
+          object.rotation.z = side * Math.PI * (k < .5 ? k : k - 1);
+          object.position.x += Math.sin(object.rotation.z) * tileSize.thickness * .5 * scale;
+          animate = true;
+        } else {
+          node.preShuffle = null;
+        }
+
+        // 3. Radial board shockwave ripple from pair impacts
+        for (const rp of ripples) {
+          const dist = Math.hypot(base.x - rp.x, base.z - rp.z);
+          const waveRadius = rp.t * 20;
+          const delta = dist - waveRadius;
+          if (Math.abs(delta) < 1.85) {
+            const env = Math.exp(-delta * delta * 0.9) * Math.max(0, 1 - rp.t / 0.52) * rp.power;
+            const dip = Math.sin(delta * 2.4) * env;
+            object.position.y += dip * .046;
+            const inv = 1 / Math.max(0.35, dist);
+            object.rotation.z -= (base.x - rp.x) * inv * env * 0.08;
+            object.rotation.x += (base.z - rp.z) * inv * env * 0.08;
+          }
+        }
+
+        // 4. Freshly unlocked tile breathing hop & jade shimmer sweep
+        if (node.unlockedAt != null) {
+          const uk = (gTime - node.unlockedAt) / .17;
+          if (uk >= 0 && uk < 1) {
+            const hop = Math.sin(Math.PI * uk);
+            object.position.y += hop * .064;
+            const sc = 1 + hop * .021;
+            object.scale.set(sc, 1 + hop * 0.06, sc);
+            if (style === 0) style = 6.0 + clamp(uk, 0.01, 0.99);
+            animate = true;
+          } else if (uk >= 1) {
+            node.unlockedAt = null;
+          }
+        }
+
+        // 5. True 180° Covered Tile Flip
+        if (node.revealedAt != null) {
+          const rk = (gTime - node.revealedAt) / 0.36;
+          if (rk >= 0 && rk < 1) {
+            const arc = Math.sin(Math.PI * rk);
+            object.position.y += arc * 0.78;
+            if (rk < 0.5) {
+              const half = rk / 0.5;
+              object.rotation.y = half * Math.PI * 0.5;
+              object.rotation.x = -0.22 * arc;
+              if (node.prevFrame) activeFrame = node.prevFrame;
+            } else {
+              const half = (rk - 0.5) / 0.5;
+              object.rotation.y = -(1 - half) * Math.PI * 0.5;
+              object.rotation.x = 0.16 * (1 - half);
+            }
+            if (rk > 0.82) {
+              const sq = Math.sin(((rk - 0.82) / 0.18) * Math.PI);
+              object.scale.set(1 + 0.08 * sq, 1 - 0.12 * sq, 1 + 0.08 * sq);
+            }
+            animate = true;
+          } else if (rk >= 1) {
+            node.revealedAt = null;
+            node.prevFrame = null;
+          }
+        }
+
+        // 6. Tactile Touch-Down & Desktop Hover
+        const isLegal = legalSet.has(id);
+        const pressing = gesture?.id === id && !gesture.moved;
+        const isHover = hoveredId === id && !gesture && isLegal && !ui.getModal();
+        const targetLift = pressing ? (isLegal ? .157 : -.04) : isHover ? .068 : 0;
+        node.lift = pressing ? targetLift : damp(node.lift || 0, targetLift, 36, rdt);
+        if (Math.abs(node.lift) > 0.001) {
+          object.position.y += node.lift;
+          const k = clamp(node.lift / 0.14, -0.4, 1.2);
+          if (k > 0) {
+            object.scale.setScalar(1 + k * 0.048);
+            object.rotation.x -= k * 0.10;
+            if (isHover) {
+              object.rotation.z += hoverTiltX * 0.085 * k;
+              object.rotation.x += hoverTiltZ * 0.065 * k;
+            }
+            if (style === 0) style = 5.0 + clamp(k * 0.85, 0.05, 0.95);
+          } else {
+            object.scale.set(0.985, 0.955, 0.985);
+          }
+          if (Math.abs(node.lift - targetLift) > 0.001) animate = true;
+        }
+
+        // 7. Match resonance subtle pulse on board tiles matching rack
+        if (style === 0 && resonantBoardIds.has(id) && isLegal) {
+          const pulse = 0.5 + 0.5 * Math.sin(rTime * 6.5);
+          style = 7.16 + pulse * 0.33;
+          if (gTime - node.resonantSince < 1.5) animate = true;
+        }
+
+        // 8. Blocked tile spring shake + culprit blocker amber highlight
+        if (id === shakeBad.id) {
+          const bt = (rTime - shakeBad.time) / 0.34;
+          if (bt < 1) {
+            object.position.x += Math.sin(bt * 28) * 0.09 * (1 - bt);
+            object.rotation.z += Math.sin(bt * 28) * 0.07 * (1 - bt);
+            animate = true;
+          }
+        }
+        const blockerStart = blockerIds.get(id);
+        if (blockerStart != null) {
+          const bk = clamp((rTime - blockerStart) / 0.52, 0, 1);
+          const flash = Math.sin(bk * Math.PI);
+          style = 3.25 + flash * 0.58;
+          object.position.y += flash * 0.045;
+          animate = true;
+        }
+      }
+
+      if (node.held) {
+        object.position.copy(node.held);
+        object.rotation.x -= 0.08;
+        object.scale.setScalar(1.05);
+        if (style === 0) style = 5.75;
+      } else if (node.returning) {
+        const progress = reduced ? 1 : Math.min(1, (rTime - node.returning.time) / 0.19);
+        object.position.lerp(node.returning.from, Math.pow(1 - progress, 3));
+        if (progress === 1) node.returning = null;
+        else animate = true;
+      }
+
+      if (flights.returning(id)) continue;
+      object.updateMatrix();
+      const index = ids.push(id) - 1;
+      batch.mesh.setMatrixAt(index, object.matrix);
+      shadows.geometry.attributes.restHeight.setX(index,base.y);
+      batch.style.setXYZW(index, activeFrame.left, activeFrame.bottom, style, id * 0.718);
+      const a = node.ao || [0, 0, 0, 1];
+      batch.ao.setXYZW(index, a[0], a[1], a[2], a[3]);
+    }
+
+    batch.mesh.count = shadows.count = ids.length;
+    batch.mesh.instanceMatrix.needsUpdate = true;
+    shadows.geometry.attributes.restHeight.needsUpdate = true;
+    batch.style.needsUpdate = true;
+    batch.ao.needsUpdate = true;
+    batch.mesh.computeBoundingSphere();
+    return animate;
+  }
+
+  function draw(now) {
+    queued = false;
+    if (!batch) return;
+    const rawDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+    lastNow = now;
+    const { dt, rdt } = clock.tick(rawDt);
+    renderer.clear();
+    applyCameraPose();
+    const boardAnim = writeInstances(dt, rdt);
+    const vfx3dActive = boardVfx.update(dt, rdt);
+    renderer.render(scene, camera);
+
+    const flightActive = flights.step(dt, rdt, vp, isReduced(), (sx, sy, idx) => {
+      flights.vfx.starBurst(sx, sy, vp);
+      hooks.onStarStamp?.(idx);
+    });
+    flights.draw(renderer, vp);
+
+    if (boardAnim || vfx3dActive || flightActive || clock.active() || ids.length < nodes.size) {
+      request();
+    }
+    resting = !queued;
+  }
+
+  function pose() {
+    const layout = ui.getLayout();
+    const field = layout.field;
+    if (!fitPoints.length || !field || field.width < 10 || field.height < 10) return;
+
+    // Fit the full stack inside the felt inset before positioning the HUD.
+    camera.fov = frontCamera.fov;
+    fitCamera(camera, fitPoints, target, field.width / field.height);
+    const fitProj8 = camera.projectionMatrix.elements[8];
+    const fitProj9 = camera.projectionMatrix.elements[9];
+
+    // 2. Expand camera to full canvas while keeping stack pixel-exact & centered inside `field`
+    const halfTan = Math.tan(THREE.MathUtils.degToRad(frontCamera.fov * 0.5)) * (vp.height / field.height);
+    baseFov = THREE.MathUtils.radToDeg(2 * Math.atan(halfTan));
+    camera.fov = baseFov;
+    camera.aspect = vp.width / vp.height;
+    camera.updateProjectionMatrix();
+
+    const fieldCenterY = field.top + field.height * 0.491;
+    const ndcCenterY = 1 - (2 * fieldCenterY) / vp.height;
+    baseCamPos.copy(camera.position);
+    baseCamQuat.copy(camera.quaternion);
+    baseProj8 = fitProj8 * (field.width / vp.width);
+    baseProj9 = fitProj9 * (field.height / vp.height) - ndcCenterY;
+
+    camera.projectionMatrix.elements[8] = baseProj8;
+    camera.projectionMatrix.elements[9] = baseProj9;
+    camera.updateMatrixWorld();
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+
+    request();
+  }
+
+  function resizeNow() {
+    const next = getViewportMetrics(canvas);
+    if (scene.background && vp.width === next.width && vp.height === next.height &&
+        vp.dpr === next.dpr && vp.safeTop === next.safeTop && vp.safeBottom === next.safeBottom) return;
+    vp = next;
+    renderer.setPixelRatio(vp.dpr);
+    renderer.setSize(vp.width, vp.height, false);
+    ui.computeLayout(vp);
+    table.resize(ui.getLayout(), vp.dpr);
+    pose();
+    hooks.onResize?.();
+  }
+  resizeNow();
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(resizeNow);
+    ro.observe(canvas);
+  } else if (typeof window !== 'undefined') {
+    window.addEventListener('resize', resizeNow);
+  }
+
+  function frame(list) {
+    if (batch) {
+      scene.remove(batch.mesh, shadows);
+      shadows.dispose();
+      shadows.geometry.dispose();
+      shadows.material.dispose();
+      batch.mesh.dispose();
+      batch.mesh.geometry.dispose();
+      batch.mesh.material.dispose();
+    }
+    batch = jadeBatch(list.length, art);
+    shadows = contactShadows(batch);
+    scene.add(batch.mesh, shadows);
+    nodes.clear();
+    flights.clear();
+    boardVfx.clear();
+    clock.clear();
+    ripples.length = 0;
+    blockerIds.clear();
+    prevLegal.clear();
+    resonantBoardIds.clear();
+    ids = [];
+    keyboard = null;
+    gesture = null;
+    uiGesture = null;
+    hoveredId = null;
+    shuffleStart = -10;
+    shakeBad.id = null;
+
+    fitPoints = list.flatMap(tile => corners(tilePosition(tile), 0.5, tileSize.length / 2, tileSize.thickness));
+    const box = new THREE.Box3().setFromPoints(fitPoints);
+    box.getCenter(target);
+    boardSpan = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) + 2;
+    boardVfx.frameCenter(target, boardSpan);
+    unprojPlane.set(new THREE.Vector3(0, 1, 0), -target.y);
+    // Prevent the two-tile tutorial from zooming to fill the entire tray.
+    const padX = Math.max(1.85, (box.max.x - box.min.x) * 0.5 + 0.025);
+    const padZ = Math.max(1.4, (box.max.z - box.min.z) * 0.5 + 0.025);
+    fitPoints.push(...corners(new THREE.Vector3(target.x, 0, target.z), padX, padZ, tileSize.thickness));
+    pose();
+  }
+
+  function findBlockers(tile, allTiles) {
+    const out = [];
+    for (const other of allTiles) {
+      if (other.id === tile.id) continue;
+      const dx = Math.abs(other.x - tile.x);
+      const dy = Math.abs(other.y - tile.y);
+      if (other.z > tile.z && dx < 2 && dy < 2) out.push(other.id);
+      else if (other.z === tile.z && dy < 2 && dx === 2) out.push(other.id);
+    }
+    return out;
+  }
+
+  function sync(game, state, highlights = [], bad = null, dim = true) {
+    legal = state.clickableTileIds;
+    legalSet = new Set(legal);
+    if (!legalSet.has(keyboard)) keyboard = null;
+
+    const lastResonance = resonantBoardIds;
+    const stashTypes = new Set(state.stashTiles.map(t => t.tileType));
+    resonantBoardIds = new Set();
+    const live = new Set();
+    const gTime = clock.fx.time;
+    const isInitialDeal = nodes.size === 0;
+
+    let minDiag = Infinity, maxDiag = -Infinity, maxZ = 0;
+    for (const tile of state.remainingTiles) {
+      minDiag = Math.min(minDiag, tile.x - tile.y);
+      maxDiag = Math.max(maxDiag, tile.x - tile.y);
+      if (tile.z > maxZ) maxZ = tile.z;
+    }
+
+    for (const tile of state.remainingTiles) {
+      live.add(tile.id);
+      if (stashTypes.has(tile.tileType) && legalSet.has(tile.id)) {
+        resonantBoardIds.add(tile.id);
+      }
+      // Compute exact analytical contact & overhang Ambient Occlusion from the 3D grid!
+      let leftContact = 0, rightContact = 0, overhang = 0;
+      for (const other of state.remainingTiles) {
+        if (other.id === tile.id) continue;
+        const dx = other.x - tile.x;
+        const dy = Math.abs(other.y - tile.y);
+        if (other.z === tile.z && dy < 2) {
+          if (dx === -2) leftContact = 1;
+          else if (dx === 2) rightContact = 1;
+        } else if (other.z > tile.z) {
+          const adx = Math.abs(dx);
+          if (adx < 2 && dy < 2) {
+            // Exact overlap fraction weighted by layer closeness
+            const area = ((2 - adx) * (2 - dy)) / 4;
+            const weight = other.z === tile.z + 1 ? 1.0 : 0.45;
+            overhang = Math.min(1, overhang + area * weight);
+          } else if (adx <= 2.2 && dy <= 2.2 && other.z === tile.z + 1) {
+            // Soft bounce shadow from nearby higher stacks!
+            overhang = Math.min(1, overhang + 0.14);
+          }
+        }
+      }
+      const layerHeight = maxZ > 0 ? tile.z / maxZ : 1;
+
+      let node = nodes.get(tile.id);
+      const pos = tilePosition(tile);
+      if (!node) {
+        const sweep = (tile.x - tile.y - minDiag) / Math.max(1, maxDiag - minDiag);
+        const stagger = .186 * sweep + .129 * tile.z / Math.max(1, maxZ);
+        node = {
+          object: new THREE.Object3D(),
+          base: pos,
+          enter: isInitialDeal ? gTime + stagger : -1,
+          shufDelay: .196 * sweep + .03 * tile.z / Math.max(1, maxZ),
+          lift: 0,
+          dealLanded: !isInitialDeal,
+          tileRef: tile,
+          ao: [leftContact, rightContact, overhang, layerHeight],
+        };
+        nodes.set(tile.id, node);
+      }
+      node.ao = [leftContact, rightContact, overhang, layerHeight];
+      if (resonantBoardIds.has(tile.id) && !lastResonance.has(tile.id)) node.resonantSince = gTime;
+      node.tileRef = tile;
+      const hidden = tile.covered && state.openedCoveredTileId !== tile.id;
+      const nextFrame = art(game.faceName(tile, hidden));
+      if (node.hidden && !hidden) {
+        node.prevFrame = node.frame;
+        node.revealedAt = gTime;
+        if (!isReduced()) boardVfx.tileBurst(pos, 'reveal');
+      }
+      if (!isInitialDeal && prevLegal.size > 0 && legalSet.has(tile.id) && !prevLegal.has(tile.id)) {
+        node.unlockedAt = gTime;
+        if (!isReduced()) boardVfx.tileBurst(pos, 'unlock');
+      }
+      node.hidden = hidden;
+      node.base.copy(pos);
+      node.frame = nextFrame;
+      const blocked = !legalSet.has(tile.id);
+      // Graceful depth readability on mobile: blocked buried tiles gently recede into warm emerald shadow!
+      node.emphasis = tile.id === bad ? 2 : highlights.includes(tile.id) || tile.id === keyboard ? 1 : (dim && blocked) ? 3 : 0;
+    }
+
+    for (const id of nodes.keys()) {
+      if (!live.has(id)) nodes.delete(id);
+    }
+
+    if (bad != null && shakeBad.id !== bad) {
+      shakeBad = { id: bad, time: clock.fx.rtime };
+      const badTile = state.remainingTiles.find(t => t.id === bad);
+      if (badTile) {
+        blockerIds.clear();
+        for (const bid of findBlockers(badTile, state.remainingTiles)) {
+          blockerIds.set(bid, clock.fx.rtime);
+        }
+      }
+    }
+    if (bad == null) shakeBad.id = null;
+
+    prevLegal = new Set(legal);
+    writeInstances(0, 0);
+    if (!isReduced()) for (const id of resonantBoardIds) {
+      if (lastResonance.has(id)) continue;
+      const p = screen(id, true, tileSize.thickness);
+      if (p) flights.vfx.cornerGlint(p.x,p.y,p.width,vp);
+    }
+    request();
+  }
+
+  function aim(x, y) {
+    pointer.set(
+      (x / vp.width) * 2 - 1,
+      1 - (y / vp.height) * 2
+    );
+    ray.setFromCamera(pointer, camera);
+  }
+
+  function hitBoard(x, y) {
+    if (!batch) return null;
+    const field = ui.getLayout().field;
+    if (y < field.top - 12 || y > field.top + field.height + 12) return null;
+    aim(x, y);
+    const intersection = ray.intersectObject(batch.mesh, false)[0];
+    return intersection ? { id: ids[intersection.instanceId], point: intersection.point } : null;
+  }
+
+  // A flying tile pivots about the centre of the solid. Only face effects
+  // (such as the corner glint) need the upper surface as their origin.
+  function screen(id, base = false, elevation = tileSize.thickness * .5) {
+    const node = nodes.get(id);
+    if (!node) return null;
+    const point = (base ? node.base : node.object.position).clone();
+    point.y += elevation;
+    const edge = point.clone().add(new THREE.Vector3(0.5, 0, 0)).project(camera);
+    point.project(camera);
+    return {
+      x: ((point.x + 1) * vp.width) / 2,
+      y: ((1 - point.y) * vp.height) / 2,
+      width: Math.max(20, (edge.x - point.x) * vp.width),
+    };
+  }
+
+  function screenToWorld(x, y) {
+    const nx = (x / vp.width) * 2 - 1;
+    const ny = 1 - (y / vp.height) * 2;
+    ray.setFromCamera(new THREE.Vector2(nx, ny), camera);
+    const pt = new THREE.Vector3();
+    return ray.ray.intersectPlane(unprojPlane, pt) ? pt : target.clone();
+  }
+
+  function boardImpact(screenX, screenY, combo = 1, isFinal = false) {
+    if (isReduced()) return;
+    const worldPt = screenToWorld(screenX, screenY);
+    boardVfx.impactAt(worldPt, combo);
+    ripples.push({ x: worldPt.x, z: worldPt.z, t: 0, power: clamp(0.75 + combo * 0.16, 0.85, 2.1) });
+    clock.shake(clamp(.348 + (combo - 1) * .032 + (isFinal ? .14 : 0), .34, .535));
+    if (isFinal) {
+      clock.hitstop(.043);
+      clock.zoom(.047);
+    } else {
+      clock.hitstop(combo >= 3 ? .036 : .028);
+      if (combo >= 3) clock.zoom(clamp(0.018 + (combo - 3) * 0.008, 0.018, 0.055));
+    }
+    request();
+  }
+
+  bindCanvasInput(canvas, {
+    down(p) {
+      hooks.onInteract?.();
+      // 1. Check Canvas UI / Modal buttons first!
+      const btn = ui.hitTest(p.x, p.y);
+      if (btn) {
+        uiGesture = { id: btn, pointerId: p.id };
+        ui.setPressed(btn);
+        hooks.onUiPress?.(btn, p.x);
+        request();
+        return;
+      }
+      // If a modal is open, swallow clicks outside buttons (zero input leak to 3D board!)
+      if (ui.getModal()) return;
+
+      // 2. Otherwise raycast 3D mahjong board!
+      if (gesture) return;
+      const h = hitBoard(p.x, p.y);
+      if (!h) return;
+      gesture = { id: h.id, x: p.x, y: p.y, pointerId: p.id };
+      if (legalSet.has(h.id)) hooks.onTouchFocus?.(h.id, p.x);
+      request();
+    },
+    move(p) {
+      if (uiGesture && p.id === uiGesture.pointerId) {
+        const cur = ui.hitTest(p.x, p.y);
+        ui.setPressed(cur === uiGesture.id ? uiGesture.id : null);
+        request();
+        return;
+      }
+      if (gesture && p.id === gesture.pointerId) {
+        const dx = p.x - gesture.x;
+        const dy = p.y - gesture.y;
+        if (!gesture.moved && Math.hypot(dx, dy) > 16) {
+          gesture.moved = true;
+          if (gesture.id != null && dragStart(gesture.id)) {
+            const node = nodes.get(gesture.id);
+            gesture.plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -node.base.y - tileSize.thickness - 0.28);
+            aim(gesture.x, gesture.y);
+            const anchor = ray.ray.intersectPlane(gesture.plane, new THREE.Vector3());
+            if (anchor) {
+              gesture.offset = node.base.clone().sub(anchor);
+              gesture.offset.y += 0.3;
+              gesture.node = node;
+              node.held = node.base.clone();
+            }
+          }
+        }
+        if (!gesture.moved) return;
+        if (gesture.node) {
+          aim(p.x, p.y);
+          if (ray.ray.intersectPlane(gesture.plane, scratch)) {
+            gesture.node.held.copy(scratch).add(gesture.offset);
+          }
+          request();
+        }
+        return;
+      }
+
+      // Desktop hover feedback
+      if (p.pointerType === 'mouse' && !gesture && !ui.getModal()) {
+        const h = hitBoard(p.x, p.y);
+        const nextId = h && legalSet.has(h.id) ? h.id : null;
+        if (nextId != null && h) {
+          const node = nodes.get(nextId);
+          if (node) {
+            hoverTiltX = clamp((h.point.x - node.base.x) / 0.5, -1, 1);
+            hoverTiltZ = clamp((h.point.z - node.base.z) / 0.66, -1, 1);
+          }
+        }
+        if (nextId !== hoveredId) {
+          hoveredId = nextId;
+          hooks.onHover?.(hoveredId, p.x);
+          request();
+        }
+      }
+    },
+    up(p, cancelled) {
+      if (uiGesture && p.id === uiGesture.pointerId) {
+        const fired = !cancelled && ui.hitTest(p.x, p.y) === uiGesture.id ? uiGesture.id : null;
+        uiGesture = null;
+        ui.setPressed(null);
+        request();
+        if (fired) hooks.onAction?.(fired, p.x);
+        return;
+      }
+      if (!gesture || p.id !== gesture.pointerId) return;
+      const last = gesture;
+      gesture = null;
+      hooks.onTouchFocus?.(null);
+      request();
+      if (last.node) {
+        last.node.returning = { from: last.node.held.clone(), time: clock.fx.rtime };
+        last.node.held = null;
+        dragEnd(last.id);
+        request();
+      } else if (
+        !cancelled &&
+        !last.moved &&
+        last.id != null &&
+        (Math.hypot(p.x - last.x, p.y - last.y) < 12 || last.id === hitBoard(p.x, p.y)?.id)
+      ) {
+        onPick(last.id);
+      }
+    },
+    leave() {
+      if (hoveredId != null) {
+        hoveredId = null;
+        hooks.onHover?.(null);
+        request();
+      }
+    },
+    key(event) {
+      if (ui.getModal()) return;
+      if (!legal.length) return;
+      if (event.key === 'Enter' && keyboard != null) {
+        event.preventDefault();
+        hooks.onInteract?.();
+        onPick(keyboard);
+      }
+      if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        event.preventDefault();
+        const index = legal.indexOf(keyboard);
+        keyboard = legal[index < 0 ? 0 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + legal.length) % legal.length];
+        hooks.onKeyNav?.();
+      }
+    },
+  });
+
+  onAppVisibility(vis => {
+    isVisible = vis;
+    if (vis) {
+      lastNow = performance.now();
+      request();
+    }
+  });
+
+  return {
+    frame,
+    sync,
+    screen,
+    ui,
+    vfx: flights.vfx,
+    clock,
+    boardImpact,
+    retarget: flights.retarget,
+    setTheme: table.setTheme,
+    viewport: () => vp,
+    setRack(tiles, litMask) {
+      flights.setRack(tiles, !isReduced(), litMask);
+      request();
+    },
+    setRackResonance(ids) {
+      flights.setResonance(ids);
+      request();
+    },
+    flightPoint: flights.point,
+    fly(...args) {
+      flights.launch(...args);
+      request();
+    },
+    shuffle() {
+      if (isReduced()) return;
+      for (const node of nodes.values()) node.preShuffle = node.frame;
+      shuffleStart = clock.fx.time;
+      clock.shake(0.14);
+      request();
+    },
+    clearFx() {
+      flights.clear();
+      boardVfx.clear();
+      clock.clear();
+      ripples.length = 0;
+      blockerIds.clear();
+      request();
+    },
+    request,
+  };
+}
